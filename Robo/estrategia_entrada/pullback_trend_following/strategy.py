@@ -49,6 +49,7 @@ class PullbackSignal:
     trailing_distance: Optional[float]
     atr: Optional[float]
     score: float = 0.0
+    checks: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -190,10 +191,10 @@ def _context_signal(one: pd.Series, four: pd.Series, day: pd.Series, regime: Opt
     }
     if long_context and bullish and volume_ok:
         _log_setup_diagnostic(entry_label=entry_label, current=one, four=four, day=day, regime=regime, reason="CONFIRMED_BUY", checks=checks)
-        return PullbackSignal(True, "buy", "pullback_ema_tendencia_alta_4h_diario", regime, entry, entry - stop_mult * atr, entry + target_mult * atr, trail_mult * atr, atr, 3.0)
+        return PullbackSignal(True, "buy", "pullback_ema_tendencia_alta_4h_diario", regime, entry, entry - stop_mult * atr, entry + target_mult * atr, trail_mult * atr, atr, 3.0, checks)
     if short_context and bearish and volume_ok:
         _log_setup_diagnostic(entry_label=entry_label, current=one, four=four, day=day, regime=regime, reason="CONFIRMED_SELL", checks=checks)
-        return PullbackSignal(True, "sell", "pullback_ema_tendencia_baixa_4h_diario", regime, entry, entry + stop_mult * atr, entry - target_mult * atr, trail_mult * atr, atr, 3.0)
+        return PullbackSignal(True, "sell", "pullback_ema_tendencia_baixa_4h_diario", regime, entry, entry + stop_mult * atr, entry - target_mult * atr, trail_mult * atr, atr, 3.0, checks)
     _log_setup_diagnostic(
         entry_label=entry_label,
         current=one,
@@ -203,7 +204,7 @@ def _context_signal(one: pd.Series, four: pd.Series, day: pd.Series, regime: Opt
         reason="sem_pullback_com_confluencia",
         checks=checks,
     )
-    return PullbackSignal(False, None, "sem_pullback_com_confluencia", regime, entry, None, None, None, atr, 0.0)
+    return PullbackSignal(False, None, "sem_pullback_com_confluencia", regime, entry, None, None, None, atr, 0.0, checks)
 
 
 def _avaliar_setup_entrada(df_entry: pd.DataFrame, df_4h: pd.DataFrame, df_daily: pd.DataFrame, regime: Optional[int] = None, entry_label: str = "1h") -> PullbackSignal:
@@ -227,7 +228,7 @@ def _avaliar_setup_entrada(df_entry: pd.DataFrame, df_4h: pd.DataFrame, df_daily
     signal = _context_signal(current, current_four, current_day, regime, entry_label=entry_label)
     if signal.ok and ((signal.side == "buy" and float(current.close) <= float(previous.close)) or (signal.side == "sell" and float(current.close) >= float(previous.close))):
         _log_setup_diagnostic(entry_label=entry_label, current=current, four=current_four, day=current_day, regime=regime, reason="fechamento_nao_confirma_movimento")
-        return PullbackSignal(False, signal.side, "fechamento_nao_confirma_movimento", regime, signal.entry, None, None, None, signal.atr)
+        return PullbackSignal(False, signal.side, "fechamento_nao_confirma_movimento", regime, signal.entry, None, None, None, signal.atr, signal.score, signal.checks)
     return signal
 
 

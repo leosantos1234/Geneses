@@ -1520,10 +1520,28 @@ def executar_backtest_completo(df, sentimento, capital_inicial=1000, regime_over
                     return {"ok": False, "side": None, "score": 0.0, "reason": f"regime_pullback_{pullback_regime}_bloqueado"}
                 signal = avaliar_setup_pullback_trend_following(one, four, daily, regime=pullback_regime)
                 if not signal.ok:
-                    return {"ok": False, "side": signal.side, "score": signal.score, "reason": signal.reason}
+                    return {
+                        "ok": False,
+                        "side": signal.side,
+                        "score": signal.score,
+                        "reason": signal.reason,
+                        "checks": signal.checks or {},
+                    }
                 if side_allow and signal.side != side_allow:
-                    return {"ok": False, "side": signal.side, "score": 0.0, "reason": "lado_bloqueado"}
-                return {"ok": True, "side": signal.side, "score": signal.score, "reason": signal.reason}
+                    return {
+                        "ok": False,
+                        "side": signal.side,
+                        "score": 0.0,
+                        "reason": "lado_bloqueado",
+                        "checks": signal.checks or {},
+                    }
+                return {
+                    "ok": True,
+                    "side": signal.side,
+                    "score": signal.score,
+                    "reason": signal.reason,
+                    "checks": signal.checks or {},
+                }
 
             # Outras estratÃ©gias: sem probe dedicado (nÃ£o participa do gate de setup).
             return {"ok": False, "side": side_allow, "score": 0.0, "reason": "sem_probe"}

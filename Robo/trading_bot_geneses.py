@@ -3738,6 +3738,11 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                                  "winner": (melhor or {}).get("estrategia"),
                                  "configured_strategy": configured_strategy_for_event or None,
                                  "fixed_strategy_mode": bool(configured_strategy_for_event),
+                                 "setup_now": (
+                                     (resultados.get("setup_now") or {}).get(configured_strategy_for_event, {})
+                                     if isinstance(resultados, dict) and configured_strategy_for_event
+                                     else {}
+                                 ),
                              })
 
 
@@ -4201,7 +4206,15 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             else:
                 if decision_id:
                     record_event(decision_id, "STRATEGY_EVALUATED", "STRATEGY", status="BLOCKED",
-                                 component="validation", reason_code=str(estado_validacao))
+                                 component="validation", reason_code=str(estado_validacao),
+                                 payload={
+                                     "strategy": estrategia_nome_upper,
+                                     "setup_now_ok": bool(setup_now_ok),
+                                     "setup_now_side": setup_now_side,
+                                     "setup_now_reason": setup_now_reason,
+                                     "setup_now_checks": (setup_info.get("checks") or {}),
+                                     "regime": melhor.get("regime"),
+                                 })
                     finalize_decision(decision_id, "BLOCKED", str(estado_validacao))
                 if estado_validacao == "AGUARDANDO_TRIGGER":
                     status_msg = "CONTEXTO NEUTRO - AGUARDANDO_TRIGGER"
