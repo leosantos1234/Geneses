@@ -3006,6 +3006,7 @@ def executar_ordem_fluxo(api, session, symbol, side, preco_entrada, tamanho_lote
                 category="linear", symbol=symbol, side=side.lower(),
                 order_type=entry_mode, qty=tamanho_lote,
                 price=preco_entrada if entry_mode.lower() == "limit" else None,
+                qty_unit="contracts",
             )
             order_rows = resposta.get("result", {}).get("list", []) or []
             order_id = order_rows[0].get("orderId") if order_rows else None

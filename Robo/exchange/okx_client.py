@@ -147,7 +147,7 @@ class OKXClient:
             raise ValueError(f"Valor deve ser positivo para {field}: {value!r}")
         return format(number, "f")
 
-    def build_order_payload(self, *, category="linear", symbol, side, qty, order_type="Market", price=None, reduce_only=False, pos_side=None, contract_size=None) -> dict:
+    def build_order_payload(self, *, category="linear", symbol, side, qty, order_type="Market", price=None, reduce_only=False, pos_side=None, contract_size=None, qty_unit=None, lot_size=None, min_size=None) -> dict:
         """Monta payload OKX sem enviar requisição.
 
         Para contratos perpétuos, ``qty`` precisa ser convertido para contratos
@@ -163,11 +163,21 @@ class OKXClient:
             side_value = "sell"
         else:
             raise ValueError(f"Lado invalido: {side!r}")
-        size_mode = os.getenv("OKX_SIZE_MODE", "base").strip().lower()
-        if size_mode == "contracts":
-            size = self._decimal_text(qty, "qty")
+        size_mode = str(qty_unit or os.getenv("OKX_SIZE_MODE", "base")).strip().lower()
+        if size_mode in {"contract", "contracts"}:
+            contracts = Decimal(self._decimal_text(qty, "qty"))
+            if lot_size:
+                step = Decimal(self._decimal_text(lot_size, "lot_size"))
+                contracts = (contracts // step) * step
+            if min_size:
+                minimum = Decimal(self._decimal_text(min_size, "min_size"))
+                if contracts < minimum:
+                    raise ValueError(f"Quantidade de contratos insuficiente para {symbol}: calculada={qty}, minima={minimum}")
+            if contracts <= 0:
+                raise ValueError(f"Quantidade de contratos invalida para {symbol}: {qty}")
+            size = format(contracts, "f")
         else:
-            if not contract_size:
+            if size_mode not in {"contract", "contracts"} and not contract_size:
                 raise ValueError("contract_size obrigatorio para converter quantidade em contratos OKX.")
             base_qty = Decimal(self._decimal_text(qty, "qty"))
             ct_val = Decimal(self._decimal_text(contract_size, "contract_size"))
@@ -427,19 +437,31 @@ class OKXClient:
             if not self._leverage_configured:
                 self.set_leverage(category=category, symbol=symbol, leverage=os.getenv("LEVERAGE", "2"), posSide=pos_side)
                 self._leverage_configured = True
+        qty_unit = _kwargs.get("qty_unit")
+        size_mode = str(qty_unit or os.getenv("OKX_SIZE_MODE", "base")).strip().lower()
         contract_size = _kwargs.get("contract_size")
-        if category == "linear" and os.getenv("OKX_SIZE_MODE", "base").strip().lower() != "contracts" and not contract_size:
+        lot_size = _kwargs.get("lot_size")
+        min_size = _kwargs.get("min_size")
+        if category == "linear" and (size_mode not in {"contract", "contracts"} or not (lot_size and min_size)):
             info = self.get_instruments_info(category=category, symbol=symbol)
             rows = info.get("result", {}).get("list", []) if isinstance(info, dict) else []
             if rows:
-                contract_size = rows[0].get("contractSize")
+                item = rows[0]
+                contract_size = contract_size or item.get("contractSize")
+                lot_filter = item.get("lotSizeFilter") or {}
+                lot_size = lot_size or lot_filter.get("qtyStep")
+                min_size = min_size or lot_filter.get("minOrderQty")
             if not contract_size:
                 raise ValueError(f"contract_size indisponível para o instrumento OKX {symbol}.")
+
+        if size_mode in {"contract", "contracts"} and (not lot_size or not min_size):
+            raise ValueError(f"lotSz/minSz indisponÃ­veis para o instrumento OKX {symbol}.")
 
         payload = self.build_order_payload(
             category=category, symbol=symbol, side=side, qty=qty,
             order_type=effective_order_type, price=price, reduce_only=reduce_only,
             pos_side=pos_side, contract_size=contract_size,
+            qty_unit=qty_unit, lot_size=lot_size, min_size=min_size,
         )
         client_order_id = clOrdId or orderLinkId
         if client_order_id:
