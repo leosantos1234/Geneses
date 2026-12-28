@@ -254,6 +254,8 @@ class OKXClient:
                 continue
             rows.append({
                 "symbol": item.get("instId"),
+                "state": item.get("state"),
+                "instType": item.get("instType"),
                 "lotSizeFilter": {"qtyStep": item.get("lotSz"), "minOrderQty": item.get("minSz")},
                 "priceFilter": {"tickSize": item.get("tickSz")},
                 "contractSize": item.get("ctVal"),

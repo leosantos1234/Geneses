@@ -7,10 +7,12 @@ import subprocess
 import sys
 import threading
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from ui_backend import repository
 from banco_trade.db_trades import inicializar_banco
+from exchange.factory import active_exchange_name, create_exchange_client
 
 ROOT = Path(__file__).resolve().parent
 children: dict[str, subprocess.Popen] = {}
@@ -44,6 +46,52 @@ PULLBACK_ASSET_PROFILES = {
 
 def _assets() -> list[str]:
     return [item.strip().upper() for item in os.getenv("GENESIS_ASSET_LIST", "BTC,ETH,BNB,SOL,XRP,AVAX").split(",") if item.strip()]
+
+
+def _validate_live_instruments(assets: list[str]) -> set[str]:
+    """Validate exchange contracts before allowing live children to start.
+
+    This is a read-only public-instruments check. It deliberately does not
+    place, amend, cancel, or transfer any order/funds.
+    """
+    if active_exchange_name() != "okx":
+        print("preflight instrumentos ignorado: exchange != okx", flush=True)
+        return set(assets)
+
+    client = create_exchange_client()
+    valid: set[str] = set()
+    for asset in assets:
+        symbol = f"{asset}USDT"
+        try:
+            rows = client.get_instruments_info(category="linear", symbol=symbol).get("result", {}).get("list", [])
+            info = rows[0] if rows else None
+            lot = (info or {}).get("lotSizeFilter") or {}
+            state = str((info or {}).get("state") or "").lower()
+            qty_step = lot.get("qtyStep")
+            min_qty = lot.get("minOrderQty")
+            if not info or state != "live" or not qty_step or not min_qty:
+                print(
+                    f"preflight bloqueado asset={asset} symbol={symbol} "
+                    f"state={state or 'missing'} qtyStep={qty_step or 'missing'} "
+                    f"minQty={min_qty or 'missing'}",
+                    flush=True,
+                )
+                continue
+            Decimal(str(qty_step))
+            Decimal(str(min_qty))
+            valid.add(asset)
+            print(
+                f"preflight OK asset={asset} symbol={symbol} state={state} "
+                f"ctVal={info.get('contractSize')} lotSz={qty_step} minSz={min_qty}",
+                flush=True,
+            )
+        except (InvalidOperation, TypeError, ValueError, RuntimeError) as exc:
+            print(
+                f"preflight bloqueado asset={asset} symbol={symbol} "
+                f"motivo={type(exc).__name__}",
+                flush=True,
+            )
+    return valid
 
 
 def _stop(asset: str) -> None:
@@ -166,10 +214,19 @@ def main() -> None:
     inicializar_banco()
     print("Schema operacional PostgreSQL verificado antes dos ativos", flush=True)
     repository.ensure_ui_worker_states_table()
-    print(f"Render worker dispatcher ativo; assets={','.join(_assets())}", flush=True)
+    configured_assets = _assets()
+    validated_assets = _validate_live_instruments(configured_assets)
+    print(
+        f"Render worker dispatcher ativo; assets={','.join(configured_assets)} "
+        f"validos={','.join(sorted(validated_assets)) or 'nenhum'}",
+        flush=True,
+    )
     while True:
         desired = {row["asset"]: row for row in repository.list_ui_worker_states()}
-        for asset in _assets():
+        for asset in configured_assets:
+            if asset not in validated_assets:
+                _stop(asset)
+                continue
             state = desired.get(asset, {})
             if state.get("running"):
                 strategy = _strategy_from_state(asset, state)
