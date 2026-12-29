@@ -1667,7 +1667,12 @@ def executar_backtest_breakout(
                          threshold={"score": score_min_value}, operator=">=",
                          reason_code=None if entrada_valida else "SCORE_TOO_LOW")
 
-        strong_breakout = bool(entrada_valida and trend_ok and confirmacao)
+        # No modo Breakout, a confirmação do rompimento + score autorizado
+        # já é a confirmação de entrada. Pullback é uma alternativa de
+        # confirmação, não um requisito adicional que possa vetar o sinal.
+        # A validação de volume permanece em ``confirmacao`` e o controle de
+        # risco/RR continua sendo aplicado no fluxo de execução abaixo.
+        strong_breakout = bool(entrada_valida and confirmacao)
         bypass_pullback = os.getenv(
             "BREAKOUT_STRONG_SIGNAL_BYPASS_PULLBACK", "1"
         ).strip().lower() in ("1", "true", "yes", "on")
@@ -1680,7 +1685,7 @@ def executar_backtest_breakout(
             continue
         if not pullback_confirmed:
             logging.info(
-                "⚡ Breakout forte autorizado sem pullback: tendência, score e volume confirmados."
+                "⚡ Breakout autorizado sem pullback: rompimento, score e volume confirmados."
             )
 
         logging.info(f"✅ Confirmação de entrada para {side.upper()} no candle {i}: {entrada_valida}")
