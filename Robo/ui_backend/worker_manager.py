@@ -218,8 +218,24 @@ def start(assets: list[str], strategy: str) -> list[dict[str, Any]]:
         existing = registry.get(asset, {})
         existing_pid = int(existing.get("pid", 0) or 0)
         if existing.get("status") == "running" and _worker_running(asset, ASSET_ENV_FILES[asset], existing_pid):
-            started.append({**existing, "asset": asset, "running": True, "already_running": True})
-            continue
+            running_strategy = str(existing.get("strategy") or "").strip().upper()
+            if running_strategy == selected_strategy:
+                started.append({**existing, "asset": asset, "running": True, "already_running": True})
+                continue
+
+            # A strategy change must replace the child process. Keeping the
+            # old worker alive makes the dashboard state diverge from the
+            # strategy actually executing (for example UI=BREAKOUT while the
+            # child continues emitting MM-LAT logs).
+            stop([asset])
+            registry = _read_registry()
+            existing = registry.get(asset, {})
+            existing_pid = int(existing.get("pid", 0) or 0)
+            if _worker_running(asset, ASSET_ENV_FILES[asset], existing_pid):
+                raise RuntimeError(
+                    f"Nao foi possivel substituir o worker {asset} "
+                    f"({running_strategy} -> {selected_strategy})"
+                )
         env_file = ASSET_ENV_FILES[asset]
         lstm_status = ensure_lstm_service(env_file)
         if not _lock_available(asset, env_file):
