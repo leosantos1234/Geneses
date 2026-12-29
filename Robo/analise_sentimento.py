@@ -19,7 +19,7 @@ logger_ia = logging.getLogger("agente_ia")
 # === CONFIGURAÇÕES ===
 INTERVALO_ANALISE = timedelta(minutes=60)
 FONTES = "coindesk.com,cointelegraph.com,forbes.com"
-NEWS_API_KEY = os.getenv("NEWS_API_KEY", "ef4c0249731342fc8f473616c1b83c6f")
+NEWS_API_KEY = os.getenv("NEWS_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 # === ARQUIVOS DE CACHE ===
@@ -86,11 +86,16 @@ def capturar_noticias(termo, limite=10, usar_cache=True):
             return cache
 
     url = "https://newsapi.org/v2/everything"
-    params = {"q": termo, "domains": FONTES, "pageSize": limite, "apiKey": NEWS_API_KEY}
+    params = {"q": termo, "domains": FONTES, "pageSize": limite}
+    headers = {"X-Api-Key": NEWS_API_KEY} if NEWS_API_KEY else {}
 
     for tentativa in range(3):
         try:
-            response = requests.get(url, params=params)
+            if not NEWS_API_KEY:
+                logger.warning("⚠️ NEWS_API_KEY não configurada; usando cache de notícias.")
+                return carregar_json(NOTICIAS_CACHE_PATH) or []
+
+            response = requests.get(url, params=params, headers=headers, timeout=15)
             if response.status_code == 429:
                 logger.warning("⚠️ Limite de requisições atingido. Dormindo 60s...")
                 time.sleep(60)

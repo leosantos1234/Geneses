@@ -19,7 +19,7 @@ logger_ia = logging.getLogger("agente_ia")
 
 INTERVALO_ANALISE = timedelta(minutes=60)
 FONTES = "coindesk.com,cointelegraph.com,forbes.com"
-NEWS_API_KEY = os.getenv("NEWS_API_KEY")
+NEWS_API_KEY = os.getenv("NEWS_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_SENTIMENT_TIMEOUT_SECONDS = float(os.getenv("OPENAI_SENTIMENT_TIMEOUT_SECONDS", "5"))
 OPENAI_CLIENT = (
@@ -125,10 +125,16 @@ def capturar_noticias(termo, limite=10):
 
     # Caso precise atualizar (somente o primeiro ativo faz isso)
     url = "https://newsapi.org/v2/everything"
-    params = {"q": termo, "domains": FONTES, "pageSize": limite, "apiKey": NEWS_API_KEY}
+    params = {"q": termo, "domains": FONTES, "pageSize": limite}
+    headers = {"X-Api-Key": NEWS_API_KEY} if NEWS_API_KEY else {}
 
     try:
-        response = requests.get(url, params=params)
+        if not NEWS_API_KEY:
+            logger.warning("⚠️ NEWS_API_KEY não configurada; usando cache de notícias.")
+            cache = carregar_json(cache_path_arquivo)
+            return cache or []
+
+        response = requests.get(url, params=params, headers=headers, timeout=15)
         if response.status_code == 429:
             logger.warning("⚠️ Limite de requisições atingido. Aguardando 60s...")
             time.sleep(60)
