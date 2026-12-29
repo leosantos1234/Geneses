@@ -38,6 +38,21 @@ def test_blocked_paths_have_explicit_reasons():
     assert {"COMMANDER_BLOCK", "RISK_DAILY_LIMIT", "EXECUTION_BLOCK", "ORDER_REJECTED"} <= reasons
 
 
+def test_strategy_context_is_enriched_on_canonical_trace():
+    jobs = []
+    with patch.object(lineage, "_enqueue", side_effect=lambda kind, data: jobs.append((kind, data))):
+        decision_id = lineage.create_decision("SOLUSDT", "5", context={"prosseguir": True})
+        lineage.update_decision_context(
+            decision_id,
+            strategy="BREAKOUT",
+            context={"selected_strategy": "BREAKOUT", "execution_authorized": True},
+        )
+    updates = [data for kind, data in jobs if kind == "update_context"]
+    assert len(updates) == 1
+    assert updates[0]["strategy"] == "BREAKOUT"
+    assert updates[0]["context"]["execution_authorized"] is True
+
+
 def test_secret_redaction_and_schema_contract():
     jobs = []
     with patch.object(lineage, "_enqueue", side_effect=lambda kind, data: jobs.append((kind, data))):

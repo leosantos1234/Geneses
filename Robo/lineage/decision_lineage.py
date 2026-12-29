@@ -100,6 +100,25 @@ def _write(kind: str, data: dict[str, Any]) -> None:
                     if data.get("trade_id"):
                         cur.execute("UPDATE trades SET decision_id=%s WHERE trade_id=%s AND decision_id IS NULL",
                                     (data["decision_id"], data["trade_id"]))
+                elif kind == "update_context":
+                    # A decisão é criada antes do backtest escolher a estratégia.
+                    # Persista o enriquecimento na própria trilha, em ordem com os
+                    # eventos assíncronos, para que a decisão não pareça sem dono.
+                    updates = []
+                    params = []
+                    if data.get("strategy") is not None:
+                        updates.append("strategy=COALESCE(%s,strategy)")
+                        params.append(data["strategy"])
+                    if data.get("context"):
+                        updates.append("decision_context=COALESCE(decision_context,'{}'::jsonb) || %s::jsonb")
+                        params.append(_json(data["context"]))
+                    if updates:
+                        updates.append("updated_at=NOW()")
+                        params.append(data["decision_id"])
+                        cur.execute(
+                            f"UPDATE decision_trace SET {', '.join(updates)} WHERE decision_id=%s",
+                            tuple(params),
+                        )
                 elif kind == "finalize":
                     cur.execute("""UPDATE decision_trace SET final_status=%s, reason_code=COALESCE(%s,reason_code),
                         reason_message=COALESCE(%s,reason_message), updated_at=NOW() WHERE decision_id=%s""",
@@ -166,6 +185,17 @@ def record_event(decision_id, event_type, stage, status="INFO", component="genes
     _enqueue("event", {"decision_id": str(decision_id), "event_type": event_type, "stage": stage,
                         "status": status, "component": component, "reason_code": reason_code,
                         "payload": payload, "duration_ms": duration_ms})
+
+
+def update_decision_context(decision_id, *, strategy=None, context=None) -> None:
+    """Enrich the canonical decision after the strategy/backtest boundary."""
+    if not decision_id:
+        return
+    _enqueue("update_context", {
+        "decision_id": str(decision_id),
+        "strategy": strategy,
+        "context": context or {},
+    })
 
 def link_trade(decision_id, trade_id, order_id=None, status=None) -> None:
     if decision_id:

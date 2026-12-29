@@ -270,7 +270,7 @@ from utils.relatorio_validacao import gerar_relatorio_validacao
 from utils.config_validacao import obter_config_validacao
 from utils.risk_guard import evaluate_risk_limits, write_kill_switch_flag, process_risk_transition
 from utils.entry_idempotency import is_registered, mark_registered
-from lineage.decision_lineage import clear_current_decision, create_decision, finalize_decision, finalize_decision_if_open, record_event, reconcile_stale_decisions, set_current_decision_id
+from lineage.decision_lineage import clear_current_decision, create_decision, finalize_decision, finalize_decision_if_open, record_event, reconcile_stale_decisions, set_current_decision_id, update_decision_context
 from utils.breakout_observability import link_breakout_evaluation
 from utils.closed_candles import select_closed_candles
 from regime.regime_observability import record_regime_evaluation
@@ -1907,6 +1907,7 @@ def validar_resultado_backtest(
     regime_favoravel,
     min_trades=5,
     setup_confirmado=False,
+    strategy=None,
 ):
     """
     Estados de validação pós-backtest:
@@ -1923,6 +1924,7 @@ def validar_resultado_backtest(
     regime_favoravel = bool(regime_favoravel)
     min_trades = max(int(min_trades or 1), 1)
     setup_confirmado = bool(setup_confirmado)
+    strategy = str(strategy or "").replace(" ", "").upper()
 
     if score_ausente and direcao in ("buy", "sell"):
         return "NEGADO"
@@ -1930,11 +1932,18 @@ def validar_resultado_backtest(
     # Um setup confirmado no candle atual não deve ser apagado por um
     # backtest curto sem operações. Nesse caso, aguarda-se o gatilho real;
     # não se aprova a ordem automaticamente.
-    if num_trades == 0 and setup_confirmado and direcao in ("buy", "sell") and regime_favoravel:
-        return "AGUARDANDO_TRIGGER"
-
     if status_funil == "sem_evidencia":
         return "NEGADO"
+
+    # Breakout possui um executor próprio que valida o rompimento, volume,
+    # força e risco no candle atual. O backtest não pode bloquear essa chamada
+    # apenas porque ainda não há trades históricos no resultado do ciclo.
+    # A autorização aqui libera o caminho; não envia ordem por si só.
+    if strategy == "BREAKOUT" and status_funil == "evidencia" and direcao in ("buy", "sell") and regime_favoravel:
+        return "APROVADO"
+
+    if num_trades == 0 and setup_confirmado and direcao in ("buy", "sell") and regime_favoravel:
+        return "AGUARDANDO_TRIGGER"
 
     if num_trades > 0:
         if num_trades < min_trades:
@@ -3144,6 +3153,10 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 decision_id = create_decision(
                     symbol=symbol,
                     timeframe=str(interval),
+                    strategy=(
+                        os.getenv("GENESIS_STRATEGY_SELECTION", "").strip().upper().replace(" ", "_")
+                        or None
+                    ),
                     context={
                         "technical_side": lado,
                         "prosseguir": bool(prosseguir),
@@ -3752,6 +3765,14 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             if melhor and melhor.get("estrategia"):
                 if decision_id:
                     set_current_decision_id(decision_id)
+                    update_decision_context(
+                        decision_id,
+                        strategy=str(melhor.get("estrategia")),
+                        context={
+                            "selected_strategy": str(melhor.get("estrategia")),
+                            "strategy_selection_source": "BACKTEST_WINNER",
+                        },
+                    )
                     record_event(decision_id, "STRATEGY_SELECTED", "STRATEGY", component="backtest",
                                  status="SELECTED", payload={"strategy": melhor.get("estrategia")})
                     try:
@@ -4128,6 +4149,7 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                     regime_favoravel=regime_favoravel,
                     min_trades=min_trades_validacao,
                     setup_confirmado=setup_now_ok,
+                    strategy=estrategia_nome_upper,
                 )
             cycle_telemetry["macro_state"] = estado_validacao
             cycle_telemetry["macro_reason"] = (
@@ -4136,6 +4158,15 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 else estado_validacao
             )
             cycle_telemetry["execution_authorized"] = estado_validacao == "APROVADO"
+            if decision_id:
+                update_decision_context(
+                    decision_id,
+                    context={
+                        "execution_requested": bool(estado_validacao == "APROVADO"),
+                        "execution_authorized": bool(estado_validacao == "APROVADO"),
+                        "validation_state": estado_validacao,
+                    },
+                )
             emit_cycle(cycle_telemetry, "macro_validation")
             logging.info(
                 f"[VALIDAÇÃO FINAL] estado={estado_validacao} num_trades={num_trades} "
@@ -4622,6 +4653,17 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
         # âœ… ApÃ³s entrada ou tentativa, verificar se flag estÃ¡ correta
         
         finally:
+            # Nunca deixe uma decisão criada pelo ciclo aberta quando uma
+            # exceção interromper o fluxo antes do finalize normal. O update
+            # é idempotente e não sobrescreve estados terminais.
+            pending_decision_id = locals().get("decision_id")
+            if pending_decision_id:
+                finalize_decision_if_open(
+                    pending_decision_id,
+                    "ERROR",
+                    "CYCLE_INTERRUPTED",
+                    "Ciclo interrompido antes da finalização normal",
+                )
             operacao_em_andamento = False
             try:
                 trades_ativos = obter_trades_em_aberto(session, symbol)
