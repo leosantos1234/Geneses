@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 children: dict[str, subprocess.Popen] = {}
 child_started_at: dict[str, float] = {}
 restart_counts: dict[str, int] = {}
+_DB_RETRY_DELAYS = (1, 2, 4, 8, 16)
 
 SUPPORTED_STRATEGIES = {
     "BREAKOUT",
@@ -208,6 +209,43 @@ def _shutdown(_signum, _frame) -> None:
     raise SystemExit(0)
 
 
+def _list_desired_states(last_known: dict[str, dict]) -> dict[str, dict]:
+    """Read worker state without killing the dispatcher on a transient DB outage.
+
+    Render/PostgreSQL can briefly close an existing connection during a restart
+    or failover.  The previous implementation let psycopg.OperationalError
+    escape from the main loop, which terminated the whole service.  During a
+    short outage we keep the last state instead of interpreting an unavailable
+    database as an instruction to stop or start assets.
+    """
+    operational_error = getattr(getattr(repository, "psycopg", None), "OperationalError", None)
+    last_error: Exception | None = None
+    for attempt, delay in enumerate(_DB_RETRY_DELAYS, start=1):
+        try:
+            rows = repository.list_ui_worker_states()
+            return {row["asset"]: row for row in rows}
+        except Exception as exc:
+            if operational_error is not None and not isinstance(exc, operational_error):
+                raise
+            if operational_error is None:
+                raise
+            last_error = exc
+            if attempt < len(_DB_RETRY_DELAYS):
+                print(
+                    f"banco indisponivel; reconexao em {delay}s "
+                    f"tentativa={attempt}/{len(_DB_RETRY_DELAYS)} "
+                    f"erro={type(exc).__name__}",
+                    flush=True,
+                )
+                time.sleep(delay)
+    print(
+        "banco ainda indisponivel; mantendo ultimo estado conhecido "
+        f"erro={type(last_error).__name__ if last_error else 'desconhecido'}",
+        flush=True,
+    )
+    return last_known
+
+
 def main() -> None:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
@@ -221,8 +259,9 @@ def main() -> None:
         f"validos={','.join(sorted(validated_assets)) or 'nenhum'}",
         flush=True,
     )
+    desired: dict[str, dict] = {}
     while True:
-        desired = {row["asset"]: row for row in repository.list_ui_worker_states()}
+        desired = _list_desired_states(desired)
         for asset in configured_assets:
             if asset not in validated_assets:
                 _stop(asset)
