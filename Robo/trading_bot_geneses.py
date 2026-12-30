@@ -3261,31 +3261,45 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             # ðŸ› ï¸ Verificar se `df` foi carregado corretamente antes da entrada no mercado
             if df is None:
                 logging.error("âŒ ERRO CRÃTICO: `df` estÃ¡ None antes de chamar `should_enter_market()`!")
-                sys.exit(1)
+                logging.warning("[DATA_GUARD] df veio None; ciclo descartado e nova leitura será tentada.")
+                time.sleep(10)
+                continue
 
             if df.empty:
                 logging.error("âš ï¸ ERRO CRÃTICO: `df` estÃ¡ vazio antes de chamar `should_enter_market()`!")
                 print("âŒ DEBUG: DataFrame `df` estÃ¡ vazio. Verifique a API ou os parÃ¢metros da consulta.")
-                sys.exit(1)
+                logging.warning("[DATA_GUARD] df veio vazio; ciclo descartado e nova leitura será tentada.")
+                time.sleep(10)
+                continue
 
             # ðŸ“Œ Verificar se `df` contÃ©m as colunas esperadas
             colunas_esperadas = ["close", "high", "low", "volume"]
+            dados_validos = True
             for coluna in colunas_esperadas:
                 if coluna not in df.columns:
                     logging.error(f"âŒ ERRO: A coluna '{coluna}' estÃ¡ ausente no `df`! Encerrando execuÃ§Ã£o.")
-                    sys.exit(1)
+                    logging.warning("[DATA_GUARD] Coluna obrigatória ausente: %s; ciclo descartado.", coluna)
+                    dados_validos = False
+                    break
+
+            if not dados_validos:
+                time.sleep(10)
+                continue
 
 
             # ðŸ”§ ForÃ§ar conversÃ£o das colunas numÃ©ricas para float
             colunas_numericas = ["open", "high", "low", "close", "volume", "turnover"]
             for coluna in colunas_numericas:
-                df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
+                if coluna in df.columns:
+                    df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
 
             # ðŸ” Validar apÃ³s conversÃ£o
             if df[["high", "low"]].isnull().any().any():
                 logging.error("âŒ ERRO: Valores nulos detectados apÃ³s conversÃ£o para float nas colunas 'high' ou 'low'.")
                 logging.debug(df[["high", "low"]].tail())
-                sys.exit(1)
+                logging.warning("[DATA_GUARD] Valores nulos em high/low após conversão; ciclo descartado.")
+                time.sleep(10)
+                continue
 
             logging.info("âœ… `df` carregado corretamente antes de should_enter_market():")
             logging.info(f"{df.head()}")  # Exibir as primeiras linhas para conferÃªncia
@@ -3307,7 +3321,9 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
 
                 if df is None or df.empty:
                     logging.error("âŒ ERRO CRÃTICO: Mesmo apÃ³s recarregar, `df` continua vazio!")
-                    sys.exit(1)
+                    logging.warning("[DATA_GUARD] Releitura também veio vazia; ciclo descartado.")
+                    time.sleep(10)
+                    continue
 
             # ðŸ† Agora podemos chamar `should_enter_market()` com seguranÃ§a
             mode = "moderado"  # Pode ser ajustado para "conservador" ou "moderado"
