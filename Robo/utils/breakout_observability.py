@@ -162,7 +162,7 @@ def _write(kind: str, data: dict[str, Any]) -> None:
                              data.get("paper_effect_id"), data["record_provenance"],
                              data.get("candle_open_time"), data.get("candle_close_time"),
                              data.get("candle_closed"), data.get("analysis_key"),
-                             data.get("evaluation_context"), data.get("run_id"),
+                             _json(data.get("evaluation_context")), data.get("run_id"),
                              data.get("commander_invoked", False), _json(data.get("feature_vector") or {}),
                              data.get("breakout_timeframe"), data.get("breakout_candle_open_time"),
                              data.get("breakout_candle_close_time"), data.get("breakout_candle_closed"),

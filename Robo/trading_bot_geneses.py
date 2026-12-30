@@ -4579,9 +4579,17 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                             payload={"paper_only": True, "execution_authority": "OKX_GUARDED"},
                         )
                 else:
+                    cycle_telemetry["breakout_called"] = True
+                    logging.info(
+                        "[BREAKOUT_EXECUTION] executor chamado | symbol=%s | direcao=%s",
+                        symbol,
+                        direcao_exec,
+                    )
                     resultado_estrategia = estrategia_execucao(symbol, session)
-                    if cycle_telemetry.get("breakout_execution_requested"):
-                        cycle_telemetry["breakout_called"] = True
+                    logging.info(
+                        "[BREAKOUT_EXECUTION] executor retornou | resultado=%s",
+                        "sucesso" if resultado_estrategia else "sem_execucao",
+                    )
 
                 if cycle_telemetry.get("breakout_execution_requested"):
                     cycle_telemetry["breakout_evaluation_created"] = bool(current_trace)
