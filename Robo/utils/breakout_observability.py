@@ -7,6 +7,7 @@ asynchronous so telemetry failures cannot change the trading path.
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 import time
@@ -41,6 +42,7 @@ PROVENANCE_VALUES = frozenset({
 
 _jobs: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue()
 _worker: threading.Thread | None = None
+_logger = logging.getLogger(__name__)
 
 
 def _forensic_db_values(forensic: dict[str, Any], data: dict[str, Any]) -> tuple[Any, ...]:
@@ -227,7 +229,16 @@ def _worker_main() -> None:
     while True:
         kind, data = _jobs.get()
         try:
-            _write(kind, data)
+            # Observability is auxiliary.  A malformed telemetry value or a
+            # temporary database failure must never terminate the trading
+            # worker that owns this daemon thread.
+            try:
+                _write(kind, data)
+            except Exception:
+                _logger.exception(
+                    "[BREAKOUT_OBSERVABILITY][ERROR] unhandled writer failure kind=%s",
+                    kind,
+                )
         finally:
             _jobs.task_done()
 

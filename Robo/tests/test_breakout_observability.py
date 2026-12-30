@@ -110,3 +110,14 @@ def test_link_retries_when_evaluation_insert_is_not_visible(monkeypatch):
 
     _write("link", {"breakout_evaluation_id": "eval-1", "commander_decision_id": "commander-1"})
     assert connection.cursor_instance.calls == 2
+
+
+def test_observability_write_error_is_swallowed(monkeypatch):
+    from utils.breakout_observability import _write
+
+    def fail_connect():
+        raise ValueError("invalid telemetry value")
+
+    monkeypatch.setattr("utils.breakout_observability.connect_operational_database", fail_connect)
+
+    _write("insert", {"breakout_evaluation_id": "eval-1", "cycle_id": "cycle-1"})
