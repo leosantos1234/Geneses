@@ -136,6 +136,46 @@ def _breakout_atr_exception_candidate(df, side):
         return False, "exception_evaluation_failed", 0.0
 
 
+def _breakout_macro_high_volume_exception(df, side, strategy):
+    """Allow the macro gate to be evaluated only for a confirmed 3x breakout.
+
+    This is a narrow pre-score exception. It never authorizes an order by
+    itself: the normal score, ATR, risk and execution gates still run after
+    this function returns True. The profile is the source of truth and the
+    exception is restricted to BREAKOUT.
+    """
+    if str(strategy or "").strip().upper().replace(" ", "_") != "BREAKOUT":
+        return False, "strategy_not_breakout", 0.0
+    attrs = getattr(df, "attrs", {}) or {}
+    profile = attrs.get("strategy_profile") or {}
+    if profile.get("high_volume_exception_enabled") is not True:
+        return False, "high_volume_exception_disabled", 0.0
+    try:
+        threshold = float(profile.get("high_volume_exception_ratio", 3.0))
+        state = attrs.get("genesis_breakout") or {}
+        expected_direction = "bullish" if side == "buy" else "bearish"
+        if state.get("state") != "CONFIRMED" or state.get("direction") != expected_direction:
+            return False, "canonical_breakout_not_confirmed", 0.0
+        required = {"close", "Resistance", "Support", "volume", "ATR"}
+        if len(df) < 2 or not required.issubset(df.columns):
+            return False, "breakout_structure_unavailable", 0.0
+        close = float(df["close"].iloc[-1])
+        resistance = float(df["Resistance"].iloc[-2])
+        support = float(df["Support"].iloc[-2])
+        atr = float(df["ATR"].iloc[-1])
+        volumes = pd.to_numeric(df["volume"], errors="coerce")
+        volume_mean = float(volumes.rolling(20, min_periods=1).mean().iloc[-1])
+        volume_ratio = float(volumes.iloc[-1]) / volume_mean if volume_mean > 0 else 0.0
+        close_breakout = close > resistance if side == "buy" else close < support
+        if not np.isfinite(atr) or atr <= 0:
+            return False, "atr_invalid", volume_ratio
+        if not close_breakout or volume_ratio < threshold:
+            return False, "high_volume_breakout_conditions_not_met", volume_ratio
+        return True, "HIGH_VOLUME_CONFIRMED_BREAKOUT", volume_ratio
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False, "exception_evaluation_failed", 0.0
+
+
 def calcular_score_dinamico(score_base, regime_unificado, estrategia, dados_feedback_recente):
     score_base = float(score_base or 0.0)
     regime_unificado = _normalizar_regime(regime_unificado)
@@ -288,6 +328,10 @@ def should_enter_market(
     trend_lookback = max(2, trend_lookback)
     trend_min_gap_pct = float(os.getenv("ENTRY_TREND_MIN_GAP_PCT", "0.0006"))
     trend_min_slope_pct = float(os.getenv("ENTRY_TREND_MIN_SLOPE_PCT", "0.0001"))
+    macro_blocked = False
+    macro_exception_candidate = False
+    macro_exception_reason = None
+    macro_exception_volume_ratio = 0.0
 
     ema50_series = df["EMA50"] if "EMA50" in df.columns else (df["EMA_50"] if "EMA_50" in df.columns else None)
     ema200_series = df["EMA200"] if "EMA200" in df.columns else (df["EMA_200"] if "EMA_200" in df.columns else None)
@@ -309,17 +353,30 @@ def should_enter_market(
 
         if entry_require_trend_align:
             if side == "buy" and not trend_up:
-                logging.info(
-                    f"ðŸš« BUY bloqueado por tendÃªncia macro | EMA50={ema50_now:.4f} | EMA200={ema200_now:.4f} | "
-                    f"slope={slope:.6f} | gap={gap_pct:.4%}"
-                )
-                return _retornar(False, 0, None, "trend_macro_contraria_buy")
+                macro_blocked = True
             if side == "sell" and not trend_down:
-                logging.info(
-                    f"ðŸš« SELL bloqueado por tendÃªncia macro | EMA50={ema50_now:.4f} | EMA200={ema200_now:.4f} | "
-                    f"slope={slope:.6f} | gap={gap_pct:.4%}"
-                )
-                return _retornar(False, 0, None, "trend_macro_contraria_sell")
+                macro_blocked = True
+            if macro_blocked:
+                (
+                    macro_exception_candidate,
+                    macro_exception_reason,
+                    macro_exception_volume_ratio,
+                ) = _breakout_macro_high_volume_exception(df, side, effective_strategy)
+                if macro_exception_candidate:
+                    logging.info(
+                        "[BREAKOUT_MACRO_EXCEPTION] trava macro adiada | side=%s | "
+                        "volume=%.2fx | motivo=%s",
+                        side.upper(),
+                        float(macro_exception_volume_ratio),
+                        macro_exception_reason,
+                    )
+                else:
+                    reason = "trend_macro_contraria_buy" if side == "buy" else "trend_macro_contraria_sell"
+                    logging.info(
+                        f"ðŸš« {side.upper()} bloqueado por tendÃªncia macro | EMA50={ema50_now:.4f} | EMA200={ema200_now:.4f} | "
+                        f"slope={slope:.6f} | gap={gap_pct:.4%}"
+                    )
+                    return _retornar(False, 0, None, reason)
 
     # ================================================================
     # ðŸ§  SENTIMENTO (externo ou interno)
@@ -745,6 +802,26 @@ def should_enter_market(
     detalhes_saida["breakout_atr_exception_reason"] = atr_exception_reason
     detalhes_saida["breakout_atr_exception_volume_ratio"] = round(float(atr_exception_volume_ratio), 4)
     passou = bool(resultado_decisao.get("permitido"))
+    if macro_blocked:
+        if macro_exception_candidate and score_final >= required_score_dinamico:
+            logging.info(
+                "[BREAKOUT_MACRO_EXCEPTION] score aprovado; trava macro atravessada | "
+                "side=%s | score=%.2f | score_min=%.2f | volume=%.2fx",
+                side.upper(),
+                float(score_final),
+                float(required_score_dinamico),
+                float(macro_exception_volume_ratio),
+            )
+        else:
+            logging.info(
+                "[BREAKOUT_MACRO_EXCEPTION] entrada bloqueada após score | side=%s | "
+                "score=%.2f | score_min=%.2f | motivo=%s",
+                side.upper(),
+                float(score_final),
+                float(required_score_dinamico),
+                macro_exception_reason or "macro_alignment_required",
+            )
+            passou = False
     if atr_exception_candidate and score_final >= required_score_dinamico:
         logging.info(
             "[BREAKOUT_ATR_EXCEPTION] sinal aprovado no gate real | side=%s | "

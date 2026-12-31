@@ -23,3 +23,12 @@ def test_source_contains_strategy_scoped_macro_gate():
     source = ENTRY_SOURCE.read_text(encoding="utf-8")
     assert 'macro_gate_applies = effective_strategy == "BREAKOUT"' in source
     assert 'strategy=strategy' in source
+
+
+def test_source_requires_confirmed_breakout_and_current_volume_for_macro_exception():
+    source = ENTRY_SOURCE.read_text(encoding="utf-8")
+    assert 'state.get("state") != "CONFIRMED"' in source
+    assert 'high_volume_exception_enabled") is not True' in source
+    assert 'volume_ratio < threshold' in source
+    assert 'score_final >= required_score_dinamico' in source
+    assert '[BREAKOUT_MACRO_EXCEPTION]' in source
