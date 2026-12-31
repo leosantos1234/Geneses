@@ -3534,7 +3534,15 @@ def liberar_lock_fisico(symbol):
 
 
 
-def _breakout(symbol, session, api, regime_override=None, expected_side=None, expected_candle=None):
+def _breakout(
+    symbol,
+    session,
+    api,
+    regime_override=None,
+    expected_side=None,
+    expected_candle=None,
+    market_data=None,
+):
     global ultimo_candle_processado
     logging.info(f"🚀 Iniciando Breakout Trading para {symbol}")
     logging.info(f"🔎 ENV: ATR_MIN={os.getenv('THRESHOLD_ATR_MIN')} | ATR_MAX={os.getenv('THRESHOLD_ATR_MAX')}")
@@ -3617,7 +3625,18 @@ def _breakout(symbol, session, api, regime_override=None, expected_side=None, ex
     TF_INTERVAL = os.getenv("INTERVAL", "5")  # Bybit: "5" = 5 minutos
     TF_LIMIT = int(os.getenv("TF_LIMIT", 300))  # candles para indicadores
 
-    df = get_market_data_bybit(symbol=symbol, session=session, interval=TF_INTERVAL, limit=TF_LIMIT)
+    if market_data is not None:
+        # O setup analítico já validou este snapshot. Reutilizá-lo evita que
+        # uma nova consulta avance para o candle seguinte entre a decisão e a
+        # execução, mantendo ambos no mesmo contexto temporal.
+        df = market_data.copy(deep=True)
+        logging.info(
+            "[BREAKOUT] usando snapshot do setup | symbol=%s | rows=%s",
+            symbol,
+            len(df),
+        )
+    else:
+        df = get_market_data_bybit(symbol=symbol, session=session, interval=TF_INTERVAL, limit=TF_LIMIT)
 
     if df is None or df.empty:
         logging.error("❌ ERRO: get_market_data_bybit() retornou DataFrame vazio. Abortando.")

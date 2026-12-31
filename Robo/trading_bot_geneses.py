@@ -3461,6 +3461,7 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                         else None
                     ),
                     expected_candle=cycle_telemetry.get("last_5m_candle"),
+                    market_data=df_5m_regime_raw.copy(deep=True),
                 ),
                 "MEAN_REVERSION": lambda symbol, session: executar_mean_reversion_realtime(
                     session=session, symbol=symbol, regime_atual=regime
