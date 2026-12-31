@@ -326,6 +326,44 @@ def calculate_breakout_levels(df, period=5):  # 🔥 Reduzindo de 20 para 5 cand
     return df
 
 
+def _is_high_volume_breakout_candidate(df: pd.DataFrame, profile: dict | None = None) -> bool:
+    """Detecta apenas um candidato preliminar para a exceção pós-impulso.
+
+    Esta função não autoriza a entrada. Ela só impede que o reset por impulso
+    descarte um candle que já rompeu o nível anterior com volume excepcional.
+    Score, ATR, risco e execução continuam sendo validados nas etapas seguintes.
+    """
+    required = {"high", "low", "close", "volume", "ATR"}
+    if df is None or df.empty or not required.issubset(set(df.columns)) or len(df) < 2:
+        return False
+    try:
+        threshold = float(
+            (profile or {}).get(
+                "breakout_high_volume_exception_ratio",
+                os.getenv("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0),
+            )
+        )
+        if threshold <= 0:
+            return False
+
+        levels = calculate_breakout_levels(df.copy())
+        close = float(levels["close"].iloc[-1])
+        resistance = float(levels["Resistance"].iloc[-2])
+        support = float(levels["Support"].iloc[-2])
+        atr = float(levels["ATR"].iloc[-1])
+        volume = float(levels["volume"].iloc[-1])
+        volume_mean = float(levels["volume"].rolling(20, min_periods=1).mean().iloc[-1])
+        if not all(np.isfinite(value) for value in (close, resistance, support, atr, volume, volume_mean)):
+            return False
+        if atr <= 0 or volume_mean <= 0 or volume / volume_mean < threshold:
+            return False
+
+        return close > resistance or close < support
+    except Exception as exc:
+        logging.debug("[BREAKOUT_EXCEPTION] candidato pós-impulso indisponível: %s", type(exc).__name__)
+        return False
+
+
 def _apply_impulse_reset(df: pd.DataFrame, profile: dict | None = None) -> tuple[pd.DataFrame, bool]:
     """
     Reseta a estrutura apos candle de impulso (range >= X * ATR).
@@ -380,6 +418,12 @@ def _apply_impulse_reset(df: pd.DataFrame, profile: dict | None = None) -> tuple
     last_pos = int(impulso.to_numpy().nonzero()[0][-1])
     df_reset = df.iloc[last_pos + 1 :].copy()
     if df_reset.empty or len(df_reset) < min_bars:
+        if _is_high_volume_breakout_candidate(df, profile):
+            logging.info(
+                "[BREAKOUT_EXCEPTION] impulso bypassado | rompimento confirmado preliminarmente | volume>=%.2fx",
+                float((profile or {}).get("breakout_high_volume_exception_ratio", os.getenv("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0))),
+            )
+            return df, True
         logging.info(
             "[BREAKOUT] Reset por impulso em pos=%s | aguardando nova base (%d/%d candles)",
             last_pos,
