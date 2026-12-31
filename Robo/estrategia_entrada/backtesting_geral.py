@@ -1330,7 +1330,6 @@ def executar_backtest_completo(df, sentimento, capital_inicial=1000, regime_over
                 f"[FUNIL] {nome} excluÃ­da (sem_trade/sem_evidÃªncia). motivo={motivo_sem_trade} "
                 f"trades={n_trades} metrica={metrica} status_funil={status_funil}"
             )
-            logging.info(f"[SIM][BACKTEST][{nome}] sem_trade ou sem m?tricas.")
             continue
 
         avaliacoes[nome] = {
@@ -1348,7 +1347,6 @@ def executar_backtest_completo(df, sentimento, capital_inicial=1000, regime_over
             f"[FUNIL] {nome} avaliada | status_funil={status_funil} prioridade={prioridade_funil} "
             f"| m?trica={metrica} | winrate={avaliacoes[nome]['winrate']}"
         )
-        logging.info(f"[SIM][BACKTEST][{nome}] m?tricas={metrica} winrate={avaliacoes[nome]['winrate']}")
 
     if not avaliacoes:
         logging.info("[FUNIL][NO-TRADE] Nenhuma estratÃ©gia vÃ¡lida; sem operaÃ§Ã£o.")

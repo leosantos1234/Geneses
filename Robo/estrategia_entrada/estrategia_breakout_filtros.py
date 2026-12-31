@@ -1403,6 +1403,10 @@ def executar_backtest_breakout(
     from copy import deepcopy
     import numpy as np
 
+    verbose_backtest_logs = os.getenv("BACKTEST_VERBOSE_LOGS", "0").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+
     trace_target = str(trace_candle_open_time) if trace_candle_open_time is not None else None
 
     def _capture_decision(evaluation):
@@ -1784,18 +1788,26 @@ def executar_backtest_breakout(
                 "⚡ Breakout autorizado sem pullback: rompimento, score e volume confirmados."
             )
 
-        logging.info(f"✅ Confirmação de entrada para {side.upper()} no candle {i}: {entrada_valida}")
+        if entrada_valida or verbose_backtest_logs:
+            logging.info(f"✅ Confirmação de entrada para {side.upper()} no candle {i}: {entrada_valida}")
         if not entrada_valida:
-            logging.warning(f"🚫 Entrada rejeitada no candle {i}. Score insuficiente ou falha em critério.")
+            if verbose_backtest_logs:
+                logging.warning(f"🚫 Entrada rejeitada no candle {i}. Score insuficiente ou falha em critério.")
 
-            criterios = calcular_score_completo(df_slice, side=side, sentimento_geral=sentimento_geral)
-            score_final = criterios.pop("score", 0)
+                criterios = calcular_score_completo(df_slice, side=side, sentimento_geral=sentimento_geral)
+                score_final = criterios.pop("score", 0)
 
-            score_minimo, _, modo_validacao = obter_config_validacao()
-            logging.warning(f"🔎 Score obtido: {score_final}/{score_minimo} (Modo de Validação: {modo_validacao})")
+                score_minimo, _, modo_validacao = obter_config_validacao()
+                logging.warning(f"🔎 Score obtido: {score_final}/{score_minimo} (Modo de Validação: {modo_validacao})")
 
-            for crit, status in criterios.items():
-                logging.info(f"{'✅' if status else '❌'} Critério: {crit} -> {'Passou' if status else 'Falhou'}")
+                for crit, status in criterios.items():
+                    logging.info(f"{'✅' if status else '❌'} Critério: {crit} -> {'Passou' if status else 'Falhou'}")
+            else:
+                logging.debug(
+                    "[BACKTEST] candle=%s rejeitado no score/filtro; detalhes omitidos "
+                    "(BACKTEST_VERBOSE_LOGS=1 para exibir)",
+                    i,
+                )
 
             evaluation.finish("RAW_BREAKOUT_DETECTED")
             continue
