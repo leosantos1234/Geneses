@@ -2536,6 +2536,10 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             time.sleep(10)
             continue
         df_5m_regime_raw, regime_candle = closed_5m
+        # A execução deve usar a mesma identidade temporal do candle fechado
+        # que validou o setup. ``ts_atual`` representa o candle mais recente
+        # recebido do feed e pode ainda estar em formação.
+        cycle_telemetry["closed_5m_candle"] = str(regime_candle.get("candle_open_time"))
         if len(df_5m_regime_raw) < CANDLES_MINIMOS:
             logging.warning("[REGIME] Histórico 5m fechado insuficiente para indicadores; análise abortada.")
             mark_exit(cycle_telemetry, "DATA_VALIDATION", "PRE_BREAKOUT_5M_HISTORY_INSUFFICIENT")
@@ -3460,7 +3464,7 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                         if cycle_telemetry.get("setup_probe_ok")
                         else None
                     ),
-                    expected_candle=cycle_telemetry.get("last_5m_candle"),
+                    expected_candle=cycle_telemetry.get("closed_5m_candle"),
                     market_data=df_5m_regime_raw.copy(deep=True),
                 ),
                 "MEAN_REVERSION": lambda symbol, session: executar_mean_reversion_realtime(
