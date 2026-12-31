@@ -3848,21 +3848,20 @@ def _breakout(symbol, session, api, regime_override=None):
         # ✅ entrada planejada = preço STOP (trigger) de confirmação
         preco_planejado = float(preco_confirmacao)
 
-        ajuste_avanco = False
-        qty_mult = 1.0
         adv_thresh = float(os.getenv("ADVANCE_THRESH", 0.65))
-        adv_qty_mult = float(os.getenv("ADVANCE_QTY_MULT", 0.7))
         if "Support" in df.columns and "Resistance" in df.columns:
-            suporte_adv = df["Support"].iloc[-2]
-            resistencia_adv = df["Resistance"].iloc[-2]
+            # Measure only the extension after the broken level. Measuring
+            # from support/resistance made normal confirmed breakouts look
+            # overextended because most of the range was already traversed.
+            suporte_adv = float(df["Support"].iloc[-2])
+            resistencia_adv = float(df["Resistance"].iloc[-2])
             range_total = max(resistencia_adv - suporte_adv, 1e-9)
             if side == "buy":
-                avanco = (preco_planejado - suporte_adv) / range_total
+                extensao_breakout = max(0.0, preco_planejado - resistencia_adv)
             else:
-                avanco = (resistencia_adv - preco_planejado) / range_total
+                extensao_breakout = max(0.0, suporte_adv - preco_planejado)
+            avanco = extensao_breakout / range_total
             if avanco > adv_thresh:
-                ajuste_avanco = True
-                qty_mult = adv_qty_mult
                 logging.info(
                     f"[BREAKOUT] Avanço alto ({avanco:.2%}) - entrada bloqueada para evitar compra esticada."
                 )
@@ -3883,9 +3882,6 @@ def _breakout(symbol, session, api, regime_override=None):
             risco_em_usdt / stop_distance,
             saldo_disponivel / preco_planejado
         )
-        if ajuste_avanco and qty_mult > 0:
-            qty_raw = qty_raw * qty_mult
-
         qty_mode = os.getenv("BREAKOUT_QTY_MODE", "minimum").strip().lower()
         if qty_mode in {"minimum", "min", "exchange_minimum"}:
             qty = float(get_minimum_qty(symbol) or 0.001)
