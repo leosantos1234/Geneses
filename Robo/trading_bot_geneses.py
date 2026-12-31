@@ -3214,7 +3214,15 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 )
             else:
                 prosseguir, lado, resultados = checar_oportunidade_entrada(
-                    df, timeframe_label=decision_timeframe_label
+                    df,
+                    timeframe_label=decision_timeframe_label,
+                    strategy=(
+                        os.getenv("GENESIS_STRATEGY_SELECTION", "")
+                        .strip()
+                        .upper()
+                        .replace(" ", "_")
+                        or "BREAKOUT"
+                    ),
                 )
             decision_id = None
             # Every valid candle evaluation is a decision, including HOLD/no-entry.

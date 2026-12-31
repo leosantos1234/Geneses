@@ -233,6 +233,7 @@ def should_enter_market(
     sentimento=None,
     return_details=False,
     timeframe_label=None,
+    strategy=None,
 ):
     """
     Calcula a pontuaÃ§Ã£o e valida se deve entrar no mercado para COMPRA (buy) ou VENDA (sell).
@@ -260,6 +261,9 @@ def should_enter_market(
         mode = os.getenv("MODO_VALIDACAO", "agressivo").strip().lower()
 
     selected_strategy = os.getenv("GENESIS_STRATEGY_SELECTION", "").strip().upper().replace(" ", "_")
+    effective_strategy = (
+        str(strategy or selected_strategy or "BREAKOUT").strip().upper().replace(" ", "_")
+    )
     strict_pullback_parity = (
         selected_strategy == "PULLBACK_TREND_FOLLOWING"
         and os.getenv("PULLBACK_BACKTEST_PARITY", "0").strip().lower()
@@ -269,9 +273,16 @@ def should_enter_market(
     # ================================================================
     # ðŸ§­ Gate de tendÃªncia macro (evita lado errado em contra-tendÃªncia)
     # ================================================================
+    # The EMA50/EMA200 macro gate belongs to BREAKOUT only.  This function is
+    # also used by legacy/shared entry scoring, so applying it unconditionally
+    # would silently block unrelated strategies (and can block both BUY and
+    # SELL when the market is neutral).  Non-breakout strategies must use
+    # their own strategy-specific setup/trend gates.
+    macro_gate_applies = effective_strategy == "BREAKOUT"
     entry_require_trend_align = (
         os.getenv("ENTRY_REQUIRE_TREND_ALIGN", "1").strip().lower() in ("1", "true", "yes")
         and not strict_pullback_parity
+        and macro_gate_applies
     )
     trend_lookback = int(os.getenv("ENTRY_TREND_LOOKBACK", "5"))
     trend_lookback = max(2, trend_lookback)
@@ -753,7 +764,7 @@ def should_enter_market(
     return _retornar(passou, score_final, predicted_price, sentiment_score, detalhes_saida)
 
 
-def avaliar_ambos_os_lados(df, mode=None):
+def avaliar_ambos_os_lados(df, mode=None, strategy=None):
     from estrategias.analise_sentimento import obter_sentimento_combinado
     sentimento_global = obter_sentimento_combinado()
 
@@ -763,10 +774,10 @@ def avaliar_ambos_os_lados(df, mode=None):
     sent_buy_eff = _sentimento_por_lado(sentimento_global, "buy")
     sent_sell_eff = _sentimento_por_lado(sentimento_global, "sell")
     passou_buy, score_buy, pred_buy, sent_buy, details_buy = should_enter_market(
-        df, mode, side="buy", sentimento=sent_buy_eff, return_details=True
+        df, mode, side="buy", sentimento=sent_buy_eff, return_details=True, strategy=strategy
     )
     passou_sell, score_sell, pred_sell, sent_sell, details_sell = should_enter_market(
-        df, mode, side="sell", sentimento=sent_sell_eff, return_details=True
+        df, mode, side="sell", sentimento=sent_sell_eff, return_details=True, strategy=strategy
     )
 
     resultado = {
@@ -834,7 +845,7 @@ def _sentimento_por_lado(sentimento_global, side):
     return sentimento_global
 
 
-def validar_entrada_com_score_duplo(df, mode=None, timeframe_label=None):
+def validar_entrada_com_score_duplo(df, mode=None, timeframe_label=None, strategy=None):
     """
     Avalia compra e venda simultaneamente.
     Mesmo que um lado atinja o score mÃ­nimo primeiro,
@@ -858,6 +869,7 @@ def validar_entrada_com_score_duplo(df, mode=None, timeframe_label=None):
         sentimento=sent_buy_eff,
         return_details=True,
         timeframe_label=timeframe_label,
+        strategy=strategy,
     )
     passou_sell, score_sell, pred_sell, sent_sell, details_sell = should_enter_market(
         df,
@@ -866,6 +878,7 @@ def validar_entrada_com_score_duplo(df, mode=None, timeframe_label=None):
         sentimento=sent_sell_eff,
         return_details=True,
         timeframe_label=timeframe_label,
+        strategy=strategy,
     )
 
     required_score, mode = _obter_regras_validacao(mode)
@@ -962,7 +975,7 @@ def validar_entrada_com_score_duplo(df, mode=None, timeframe_label=None):
 
 
 
-def checar_oportunidade_entrada(df, mode=None, timeframe_label=None):
+def checar_oportunidade_entrada(df, mode=None, timeframe_label=None, strategy=None):
     """
     Avalia compra e venda simultaneamente e decide se deve prosseguir.
     Retorna: prosseguir (bool), lado_aprovado (str), resultados (dict)
@@ -970,7 +983,7 @@ def checar_oportunidade_entrada(df, mode=None, timeframe_label=None):
     logging.info("âš–ï¸ Iniciando checagem de oportunidade de entrada...")
 
     prosseguir, lado, resultados = validar_entrada_com_score_duplo(
-        df, mode, timeframe_label=timeframe_label
+        df, mode, timeframe_label=timeframe_label, strategy=strategy
     )
 
     logging.info("ðŸ“Š Resumo Final de Oportunidade de Entrada:")
