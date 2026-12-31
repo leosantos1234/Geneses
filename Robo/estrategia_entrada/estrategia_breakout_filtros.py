@@ -753,8 +753,8 @@ def check_volatility(df):
         return False
 
     candle = df.iloc[-1]
-    close = _safe_float(candle.get("close"), 0.0)
-    atr = _safe_float(candle.get("ATR"), 0.0)
+    close = safe_float(candle.get("close"), 0.0)
+    atr = safe_float(candle.get("ATR"), 0.0)
     if close <= 0 or atr < 0 or not np.isfinite(close) or not np.isfinite(atr):
         logging.warning("[VOLATILIDADE] close/ATR inválido; bloqueando avaliação para evitar NaN.")
         return False
@@ -768,15 +768,15 @@ def check_volatility(df):
     # === Cálculos base ===
     atr_frac = atr / close  # fração real (ex: 0.0023 = 0.23%)
     atr_pct = atr_frac * 100  # só pra exibir
-    candle_open = _safe_float(candle.get("open"), close)
-    candle_high = _safe_float(candle.get("high"), close)
-    candle_low = _safe_float(candle.get("low"), close)
+    candle_open = safe_float(candle.get("open"), close)
+    candle_high = safe_float(candle.get("high"), close)
+    candle_low = safe_float(candle.get("low"), close)
     corpo_frac = abs(close - candle_open) / (candle_high - candle_low + 1e-9)
     corpo_pct = corpo_frac * 100
-    volume = _safe_float(candle.get("volume"), 0.0)
+    volume = safe_float(candle.get("volume"), 0.0)
     volume_series = pd.to_numeric(df["volume"], errors="coerce")
     volume_mean = volume_series.rolling(20, min_periods=1).mean().iloc[-1]
-    volume_mean = _safe_float(volume_mean, 0.0)
+    volume_mean = safe_float(volume_mean, 0.0)
     volume_ratio = volume / (volume_mean + 1e-9) if volume_mean > 0 else 0.0
     if not np.isfinite(volume_ratio):
         volume_ratio = 0.0
