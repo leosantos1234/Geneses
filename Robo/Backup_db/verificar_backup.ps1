@@ -6,7 +6,11 @@ $ErrorActionPreference = "Stop"
 $backupDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 if ([string]::IsNullOrWhiteSpace($DumpPath)) {
-    $DumpPath = Get-ChildItem -LiteralPath $backupDir -Filter "*.dump" -File |
+    $candidateDirs = @(
+        $backupDir,
+        (Join-Path $env:USERPROFILE "Downloads")
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -Unique
+    $DumpPath = Get-ChildItem -LiteralPath $candidateDirs -Filter "*.dump" -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1 -ExpandProperty FullName
 }
