@@ -2447,6 +2447,36 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
 
         ts_atual = df["time"].iloc[-1]
 
+        # A consulta acima Ã© a fonte de verdade do feed. Se ela ainda
+        # devolver o Ãºltimo candle conhecido depois do limite, nÃ£o permita
+        # que o funil reavalie um mercado congelado como se fosse novo.
+        idade_candle_apos_fetch = max(0.0, time.time() - ultimo_candle_visto_em)
+        if (
+            ultimo_timestamp is not None
+            and ts_atual == ultimo_timestamp
+            and idade_candle_apos_fetch > candle_stale_after_seconds
+        ):
+            if time.time() - ultimo_alerta_candle_parado >= candle_alert_interval_seconds:
+                logging.warning(
+                    "[CANDLE_STALE] entradas novas bloqueadas: feed continua sem candle novo "
+                    "por %.1fs | limite=%.1fs | symbol=%s | timeframe=%sm | ultimo_timestamp=%s",
+                    idade_candle_apos_fetch,
+                    candle_stale_after_seconds,
+                    symbol,
+                    interval,
+                    ultimo_timestamp,
+                )
+                ultimo_alerta_candle_parado = time.time()
+            write_heartbeat(
+                symbol,
+                state="stale_candle",
+                loop=loop_counter,
+                last_candle_age_seconds=round(idade_candle_apos_fetch, 3),
+                candle_stale_after_seconds=candle_stale_after_seconds,
+            )
+            time.sleep(10)
+            continue
+
         # 2. SÃ³ roda a lÃ³gica se o candle mudou
         if ts_atual == ultimo_timestamp:
             now = time.time()
@@ -4275,6 +4305,43 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                     finalize_decision_if_open(decision_id, "BLOCKED", "INVALID_DIRECTION")
                     time.sleep(30)
                     continue
+
+            # O probe do setup e o executor precisam operar o mesmo lado. Um
+            # probe confirmado em BUY seguido de executor em SELL indica que
+            # componentes do ciclo usaram contextos diferentes; bloqueie em
+            # vez de enviar uma ordem no lado oposto ao setup confirmado.
+            setup_probe_side = str(cycle_telemetry.get("setup_probe_side") or "").strip().upper()
+            if (
+                estrategia_exec_norm == "BREAKOUT"
+                and bool(cycle_telemetry.get("setup_probe_ok"))
+                and setup_probe_side in ("BUY", "SELL")
+                and setup_probe_side != direcao_exec
+            ):
+                cycle_telemetry["execution_result"] = "DIRECTION_CONFLICT"
+                cycle_telemetry["direction_conflict"] = {
+                    "setup_probe": setup_probe_side,
+                    "executor": direcao_exec,
+                }
+                logging.error(
+                    "[EXEC-GATE] BREAKOUT bloqueado por conflito entre setup e executor | "
+                    "setup_probe=%s | executor=%s | candle=%s",
+                    setup_probe_side,
+                    direcao_exec,
+                    ts_atual,
+                )
+                finalize_decision_if_open(
+                    decision_id,
+                    "BLOCKED",
+                    "BREAKOUT_SETUP_EXECUTION_DIRECTION_CONFLICT",
+                )
+                mark_exit(
+                    cycle_telemetry,
+                    "EXECUTION_GATE",
+                    "BREAKOUT_SETUP_EXECUTION_DIRECTION_CONFLICT",
+                )
+                emit_cycle(cycle_telemetry, "cycle_exit")
+                time.sleep(30)
+                continue
 
             already_exec, exec_key = is_registered(
                 symbol=symbol,
