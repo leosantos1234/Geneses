@@ -3529,7 +3529,7 @@ def liberar_lock_fisico(symbol):
 
 
 
-def _breakout(symbol, session, api, regime_override=None):
+def _breakout(symbol, session, api, regime_override=None, expected_side=None):
     global ultimo_candle_processado
     logging.info(f"🚀 Iniciando Breakout Trading para {symbol}")
     logging.info(f"🔎 ENV: ATR_MIN={os.getenv('THRESHOLD_ATR_MIN')} | ATR_MAX={os.getenv('THRESHOLD_ATR_MAX')}")
@@ -3670,7 +3670,23 @@ def _breakout(symbol, session, api, regime_override=None):
     else:
         logging.warning("⚠️ Nenhum breakout confirmado neste candle. Sinal inconclusivo.")
         return None, None, None
-
+    expected_side_norm = str(expected_side or "").strip().lower()
+    if expected_side_norm in ("buy", "sell") and side != expected_side_norm:
+        logging.warning(
+            "[BREAKOUT_DIRECTION_RECHECK] setup=%s | detector=%s | "
+            "candle=%s | ordem nao enviada",
+            expected_side_norm.upper(),
+            side.upper(),
+            candle_atual,
+        )
+        return None, None, None
+    if expected_side_norm in ("buy", "sell"):
+        logging.info(
+            "[BREAKOUT_DIRECTION_ALIGNED] setup=%s | detector=%s | candle=%s",
+            expected_side_norm.upper(),
+            side.upper(),
+            candle_atual,
+        )
     logging.info("🧠 [BREAKOUT] Lado técnico definido: %s", side.upper())
     logging.info("🧠 [SCORE] Score atuará apenas como AUTORIZADOR/VETO do lado %s", side.upper())
     try:

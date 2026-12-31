@@ -3450,7 +3450,17 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
 
             # Estrategias para Execucao Continua
             estrategias_execucao = {
-                "BREAKOUT": lambda symbol, session: _breakout(symbol, session, session, regime_override=regime),
+                "BREAKOUT": lambda symbol, session: _breakout(
+                    symbol,
+                    session,
+                    session,
+                    regime_override=regime,
+                    expected_side=(
+                        cycle_telemetry.get("setup_probe_side")
+                        if cycle_telemetry.get("setup_probe_ok")
+                        else None
+                    ),
+                ),
                 "MEAN_REVERSION": lambda symbol, session: executar_mean_reversion_realtime(
                     session=session, symbol=symbol, regime_atual=regime
                 ),
@@ -4080,6 +4090,19 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 )
             # Mantém a confirmação do probe junto do resultado vencedor para
             # que a validação final não consulte um estado vazio/defasado.
+            elif estrategia_nome_upper == "BREAKOUT":
+                # O setup atual e a autoridade da direcao do breakout. O
+                # resultado historico pode terminar em outro lado e nao deve
+                # redirecionar a ordem real para o lado oposto ao gatilho.
+                if setup_now_ok and setup_now_side in ("buy", "sell"):
+                    direcao = str(setup_now_side).upper()
+                    lado_aprovado = str(setup_now_side).lower()
+                    logging.info(
+                        "[BREAKOUT][DIRECTION_CANONICAL] setup atual=%s; "
+                        "direcao de execucao alinhada ao setup",
+                        direcao,
+                    )
+
             if setup_now_ok and status_funil == "sem_evidencia" and direcao in ("BUY", "SELL"):
                 status_funil = "evidencia"
                 logging.info(
