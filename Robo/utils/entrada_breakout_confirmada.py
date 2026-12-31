@@ -259,6 +259,14 @@ def _enviar_ordem_stop_limit(
     result_order_id = result.get("orderId") if isinstance(result, dict) else None
     order_id = (first.get("orderId") or first.get("algoId") or result_order_id
                 or resposta.get("orderId") or resposta.get("algoId"))
+    logger.info(
+        "[BREAKOUT_ORDER_SENT] ordem enviada | symbol=%s | side=%s | order_id=%s | qty=%.8f | trigger_price=%.8f",
+        symbol,
+        side.upper(),
+        order_id,
+        float(qty_ajustada),
+        float(trigger_price),
+    )
     return {
         "orderId": order_id,
         "price": trigger_price,

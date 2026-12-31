@@ -24,7 +24,7 @@ from pybit.unified_trading import HTTP
 from monitoramento import monitorar_ordem_ate_encerrar
 from config import ACTIVE_EXCHANGE, BYBIT_API_KEY, BYBIT_API_SECRET, TESTNET as BYBIT_TESTNET
 from utils.ml_core import validar_com_modelo, carregar_modelo_com_fallback
-from compra1 import executar_ordem_dinamica, get_saldo_disponivel, ajustar_para_min_qty
+from compra1 import executar_ordem_dinamica, get_saldo_disponivel, ajustar_para_min_qty, get_minimum_qty
 from utils.utils_market import get_market_data_bybit
 from estrategia_entrada.pos_execucao_monitoramento import preparar_trade_para_monitoramento
 from utils.utils_telegram import send_telegram_message
@@ -2735,6 +2735,43 @@ def calcular_score_completo(df, side, sentimento_geral):
     }
 
 
+def _breakout_high_volume_exception(df, side, score_final, score_minimo, score_pct, score_pct_requerido):
+    """Allow a confirmed high-volume breakout to bypass only the percentage gate."""
+    try:
+        threshold = _safe_env_float("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0)
+        state = df.attrs.get("genesis_breakout", {}) if hasattr(df, "attrs") else {}
+        direction = str(state.get("direction", "")).lower()
+        expected_direction = "bullish" if side == "buy" else "bearish"
+        if state.get("state") != "CONFIRMED" or direction != expected_direction:
+            return False, "canonical_breakout_not_confirmed"
+        if float(score_final) < float(score_minimo):
+            return False, "score_minimum_not_met"
+        if "ATR" not in df.columns:
+            return False, "atr_invalid"
+        atr = float(df["ATR"].iloc[-1])
+        if not np.isfinite(atr) or atr <= 0:
+            return False, "atr_invalid"
+        if len(df) < 2 or not all(name in df.columns for name in ("close", "Resistance", "Support", "volume")):
+            return False, "breakout_structure_unavailable"
+        close = float(df["close"].iloc[-1])
+        resistance = float(df["Resistance"].iloc[-2])
+        support = float(df["Support"].iloc[-2])
+        close_breakout = close > resistance if side == "buy" else close < support
+        volumes = pd.to_numeric(df["volume"], errors="coerce")
+        volume_mean = float(volumes.rolling(20, min_periods=1).mean().iloc[-1])
+        volume_ratio = float(df["volume"].iloc[-1]) / volume_mean if volume_mean > 0 else 0.0
+        if not close_breakout or volume_ratio < threshold:
+            return False, "high_volume_breakout_conditions_not_met"
+        logging.info(
+            "[BREAKOUT_EXCEPTION] sinal aprovado por volume alto | side=%s | volume=%.2fx | limiar=%.2fx | score=%.2f/%s | score_pct=%.2f%%/%s%%",
+            side.upper(), volume_ratio, threshold, float(score_final), score_minimo, float(score_pct), score_pct_requerido,
+        )
+        return True, "HIGH_VOLUME_CONFIRMED_BREAKOUT"
+    except Exception as exc:
+        logging.warning("[BREAKOUT_EXCEPTION] falha ao avaliar excecao: %s", type(exc).__name__)
+        return False, "exception_evaluation_failed"
+
+
 def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None, regime_override=None):
     """
     Usa o score apenas para autorizar ou vetar o lado proposto pelo Breakout.
@@ -2791,6 +2828,13 @@ def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None,
     )
 
     autorizado = score_final >= score_minimo and score_pct >= score_pct_requerido
+    excecao_aplicada = False
+    motivo_excecao = None
+    if not autorizado:
+        excecao_aplicada, motivo_excecao = _breakout_high_volume_exception(
+            df, side, score_final, score_minimo, score_pct, score_pct_requerido
+        )
+        autorizado = excecao_aplicada
     motivo_veto = None
     if not autorizado:
         motivo_veto = (
@@ -2809,12 +2853,17 @@ def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None,
     if motivo_veto:
         logging.warning(f"🚫 Entrada vetada pelo score | {motivo_veto}")
 
+    if excecao_aplicada:
+        logging.info("[BREAKOUT_EXCEPTION] autorizacao final=True | motivo=%s", motivo_excecao)
+
     return {
         "autorizado": autorizado,
         "score_calculado": score_final,
         "score_minimo": score_minimo,
         "confianca_percentual": score_pct,
         "motivo_veto": motivo_veto,
+        "excecao_volume_alto": excecao_aplicada,
+        "motivo_excecao": motivo_excecao,
         "criterios": criterios,
     }
 
@@ -3548,6 +3597,15 @@ def _breakout(symbol, session, api, regime_override=None):
     if not score_auth.get("autorizado"):
         return None, None, None
 
+    logging.info(
+        "[BREAKOUT_SIGNAL] sinal aprovado | symbol=%s | side=%s | score=%.2f | score_pct=%.2f%% | excecao_volume_alto=%s",
+        symbol or os.getenv("ATIVOS", "UNKNOWN"),
+        side.upper(),
+        float(score_auth.get("score_calculado", 0) or 0),
+        float(score_auth.get("confianca_percentual", 0) or 0),
+        bool(score_auth.get("excecao_volume_alto")),
+    )
+
     # 🎯 Preço de SINAL (fechamento do candle M5)
     preco_sinal = obter_preco_mercado(symbol, df=df, intervalo=TF_INTERVAL)
 
@@ -3731,8 +3789,17 @@ def _breakout(symbol, session, api, regime_override=None):
         if ajuste_avanco and qty_mult > 0:
             qty_raw = qty_raw * qty_mult
 
-        qty = ajustar_para_min_qty(symbol, qty_raw)
-        qty = round(qty, 3)
+        qty_mode = os.getenv("BREAKOUT_QTY_MODE", "minimum").strip().lower()
+        if qty_mode in {"minimum", "min", "exchange_minimum"}:
+            qty = float(get_minimum_qty(symbol) or 0.001)
+            logging.info(
+                "[BREAKOUT_RISK] tamanho mínimo da corretora aplicado | symbol=%s | qty=%.8f",
+                symbol,
+                qty,
+            )
+        else:
+            qty = ajustar_para_min_qty(symbol, qty_raw)
+            qty = round(qty, 3)
 
         logging.info(
             f"?? RISCO | EntradaPlanejada={preco_planejado:.2f} | "

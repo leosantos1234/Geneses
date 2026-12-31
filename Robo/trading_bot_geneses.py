@@ -33,13 +33,6 @@ else:
 
 # Fail-safe para a inicialização controlada pelo launcher do anexo. O modo
 # paper deve prevalecer mesmo quando o perfil contém valores de produção.
-if os.getenv("PAPER_MODE", "0").strip().lower() in ("1", "true", "yes", "on"):
-    os.environ["ENABLE_LIVE_TRADING"] = "false"
-    os.environ["ALLOW_EXCHANGE_WRITE"] = "false"
-    os.environ["OKX_READ_ONLY"] = "true"
-    os.environ["ALLOW_MAINNET_TRADING"] = "false"
-    os.environ["ALLOW_MAINNET_FROM_ENVFILE"] = "false"
-
 # Garante que o serviço LSTM configurado para este worker esteja disponível
 # antes do primeiro ciclo. O helper é idempotente: se outro worker já iniciou
 # a mesma porta, apenas retorna ``already_running``. Falha no serviço não deve
@@ -317,13 +310,6 @@ from config import (
     TIME_BETWEEN_CHECKS,    
 )
 from genesis_commander.runtime_bridge import run_shadow_decision_sync
-from genesis_paper import (
-    PaperRepository,
-    PaperRiskConfig,
-    PaperSimulatorConfig,
-    create_portfolio,
-    route_candidate_to_paper,
-)
 from genesis_commander.persistence import update_commander_decision_context
 from exchange.factory import create_exchange_client
 
@@ -3868,64 +3854,6 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 canonical_shadow.get("rationale") or "",
             )
             record_event(decision_id, "CANONICAL_COMMANDER_SHADOW", "COMMANDER", component="genesis_commander", status="SHADOW", reason_code=canonical_decision, payload={"confidence": canonical_confidence, "skills_count": len(canonical_shadow.get("skills_used") or []), "mcp_tools_count": len(canonical_shadow.get("mcp_tools_used") or []), "rag_context_count": len(canonical_shadow.get("rag_context_used") or []), "shadow_only": True, "execution_authority": "NONE", "record_provenance": "PRODUCTION_RUNTIME"})
-
-            if canonical_decision in {"CANDIDATE_LONG", "CANDIDATE_SHORT"}:
-                paper_connection = None
-                try:
-                    paper_enabled = is_paper_trading_enabled()
-                    paper_portfolio_id = f"runtime-paper|{symbol}"
-                    paper_repository = None
-                    paper_portfolio = None
-                    if paper_enabled:
-                        paper_connection = connect_operational_database()
-                        paper_repository = PaperRepository(paper_connection)
-                        paper_portfolio = create_portfolio(float(os.getenv("PAPER_START_BALANCE_USDT", "10000")), paper_portfolio_id=paper_portfolio_id)
-                    paper_route = route_candidate_to_paper(
-                        type("CanonicalDecision", (), {
-                            "commander_decision_id": canonical_commander_decision_id,
-                            "decision": canonical_decision,
-                            "timestamp_utc": datetime.fromisoformat(canonical_shadow["timestamp_utc"]),
-                            "symbol": symbol,
-                        })(),
-                        strategy_id=canonical_shadow.get("strategy_id"),
-                        strategy_name=canonical_shadow.get("strategy_name") or (melhor or {}).get("estrategia"),
-                        quantity=float(os.getenv("PAPER_DEFAULT_QTY", "0.001")),
-                        reference_price=canonical_shadow.get("reference_price") or float(df_real["close"].dropna().iloc[-1]),
-                        current_price=float(df_real["close"].dropna().iloc[-1]),
-                        current_symbol_exposure=0,
-                        current_portfolio_exposure=0,
-                        available_cash=float(os.getenv("PAPER_START_BALANCE_USDT", "10000")),
-                        paper_risk_config=PaperRiskConfig(10000, 20000, 10000, True, True),
-                        simulator_config=PaperSimulatorConfig(0, 0, 10000, 20000, True, True),
-                        paper_enabled=paper_enabled,
-                        record_provenance="PRODUCTION_RUNTIME",
-                        paper_portfolio_id=paper_portfolio_id,
-                        event_callback=lambda event_type, payload: record_event(decision_id, event_type, "RISK", component="paper_candidate_pipeline", status=payload.get("risk_status", "INFO"), reason_code=(payload.get("risk_reason") or [None])[0], payload=payload),
-                        repository=paper_repository,
-                        portfolio=paper_portfolio,
-                    )
-                    if breakout_evaluation_id and paper_route is not None:
-                        risk_status = getattr(getattr(paper_route, "risk", None), "decision", None)
-                        risk_status = getattr(risk_status, "value", risk_status)
-                        risk_reasons = getattr(getattr(paper_route, "risk", None), "reasons", []) or []
-                        link_breakout_evaluation(
-                            breakout_evaluation_id,
-                            commander_decision_id=canonical_commander_decision_id,
-                            risk_status=str(risk_status) if risk_status is not None else None,
-                            risk_reason=";".join(map(str, risk_reasons)) if risk_reasons else None,
-                            risk_evaluated_at=getattr(getattr(paper_route, "risk", None), "timestamp_utc", None),
-                            paper_order_id=getattr(getattr(paper_route, "order", None), "paper_order_id", None),
-                            paper_fill_id=getattr(getattr(paper_route, "fill", None), "paper_fill_id", None),
-                            paper_effect_id=getattr(getattr(paper_route, "effect", None), "paper_effect_id", None),
-                            final_state=("PAPER_FILL_CREATED" if getattr(paper_route, "fill", None) else "PAPER_ORDER_CREATED" if getattr(paper_route, "order", None) else "RISK_EVALUATED"),
-                        )
-                    record_event(decision_id, "EXECUTION_GATE_EVALUATED", "PAPER", component="paper_candidate_pipeline", status="EVALUATED", payload={"commander_decision_id": canonical_commander_decision_id, "paper_order_created": bool(paper_route and paper_route.order), "paper_fill_created": bool(paper_route and paper_route.fill), "portfolio_effect_created": bool(paper_route and paper_route.effect), "record_provenance": "PRODUCTION_RUNTIME", "paper_only": True})
-                except Exception as exc:
-                    record_event(decision_id, "EXECUTION_BLOCKED", "PAPER", component="paper_candidate_pipeline", status="BLOCKED", reason_code="PAPER_PIPELINE_ERROR", payload={"error_type": type(exc).__name__, "record_provenance": "PRODUCTION_RUNTIME", "paper_only": True})
-                    logging.error("[PAPER_CANDIDATE] pipeline blocked: %s", type(exc).__name__)
-                finally:
-                    if paper_connection is not None:
-                        paper_connection.close()
 
             # ======================================================
             # ðŸ“ ConversÃ£o para tipos nativos
