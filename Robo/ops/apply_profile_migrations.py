@@ -9,6 +9,7 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = (
+    "017_strategy_calibration_profiles.sql",
     "018_asset_strategy_profile_fields.sql",
     "019_asset_profile_registry.sql",
 )
