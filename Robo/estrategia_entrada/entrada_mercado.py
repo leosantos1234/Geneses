@@ -98,6 +98,44 @@ def _obter_estrategia_ativa():
     ).strip().lower()
 
 
+def _breakout_atr_exception_candidate(df, side):
+    """Identifica o setup que pode atravessar o teto genérico de ATR.
+
+    O filtro normal continua valendo para todos os sinais. Esta função apenas
+    prepara a exceção; o score mínimo ainda é verificado depois que todos os
+    critérios da entrada foram calculados.
+    """
+    enabled = os.getenv("BREAKOUT_HIGH_VOLUME_ATR_EXCEPTION_ENABLED", "1").strip().lower()
+    if enabled not in {"1", "true", "yes", "on"}:
+        return False, "exception_disabled", 0.0
+    if _obter_estrategia_ativa() not in {"breakout", "break_out"}:
+        return False, "strategy_not_breakout", 0.0
+    if len(df) < 2 or not all(name in df.columns for name in ("close", "Resistance", "Support", "volume", "ATR")):
+        return False, "breakout_structure_unavailable", 0.0
+    try:
+        close = float(df["close"].iloc[-1])
+        resistance = float(df["Resistance"].iloc[-2])
+        support = float(df["Support"].iloc[-2])
+        atr = float(df["ATR"].iloc[-1])
+        volumes = pd.to_numeric(df["volume"], errors="coerce")
+        volume_mean = float(volumes.rolling(20, min_periods=1).mean().iloc[-1])
+        volume_ratio = float(volumes.iloc[-1]) / volume_mean if volume_mean > 0 else 0.0
+        threshold = float(os.getenv("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", "3.0"))
+        close_breakout = close > resistance if side == "buy" else close < support
+        if not np.isfinite(atr) or atr <= 0:
+            return False, "atr_invalid", volume_ratio
+        if not close_breakout or volume_ratio < threshold:
+            return False, "high_volume_breakout_conditions_not_met", volume_ratio
+        logging.info(
+            "[BREAKOUT_ATR_EXCEPTION] candidato confirmado | side=%s | close=%.6f | "
+            "volume=%.2fx | limiar=%.2fx | ATR=%.6f",
+            side.upper(), close, volume_ratio, threshold, atr,
+        )
+        return True, "HIGH_VOLUME_CONFIRMED_BREAKOUT", volume_ratio
+    except (TypeError, ValueError, IndexError, KeyError):
+        return False, "exception_evaluation_failed", 0.0
+
+
 def calcular_score_dinamico(score_base, regime_unificado, estrategia, dados_feedback_recente):
     score_base = float(score_base or 0.0)
     regime_unificado = _normalizar_regime(regime_unificado)
@@ -294,6 +332,9 @@ def should_enter_market(
     close = df["close"].iloc[-1] if "close" in df.columns else None
     ultimo_volume = df["volume"].iloc[-1]
     ultimo_rsi = df["RSI"].iloc[-1] if "RSI" in df.columns else None
+    atr_exception_candidate, atr_exception_reason, atr_exception_volume_ratio = (
+        _breakout_atr_exception_candidate(df, side)
+    )
 
     if ultimo_atr is not None and close:
         atr_pct = ultimo_atr / close
@@ -320,7 +361,7 @@ def should_enter_market(
                 float(ATR_PCT_MIN * 100.0),
             )
             return _retornar(False, 0, None, "atr_pct_baixo")
-        if not strict_pullback_parity and atr_pct > ATR_PCT_MAX:
+        if not strict_pullback_parity and atr_pct > ATR_PCT_MAX and not atr_exception_candidate:
             logging.info(
                 "[ATR][ENTRY][BLOCK] timeframe=%s motivo=acima_maximo valor=%.2f%% limite=%.2f%%",
                 timeframe_text,
@@ -328,6 +369,16 @@ def should_enter_market(
                 float(ATR_PCT_MAX * 100.0),
             )
             return _retornar(False, 0, None, "atr_pct_alto")
+        if not strict_pullback_parity and atr_pct > ATR_PCT_MAX and atr_exception_candidate:
+            logging.info(
+                "[BREAKOUT_ATR_EXCEPTION] filtro ATR máximo atravessado com segurança | "
+                "side=%s | ATR=%.2f%% | limite=%.2f%% | volume=%.2fx | motivo=%s",
+                side.upper(),
+                float(atr_pct * 100.0),
+                float(ATR_PCT_MAX * 100.0),
+                float(atr_exception_volume_ratio),
+                atr_exception_reason,
+            )
 
     if ultimo_volume < VOLUME_MINIMO:
         logging.info(f"ðŸš« Volume ({ultimo_volume:.2f}) abaixo do mÃ­nimo ({VOLUME_MINIMO}).")
@@ -659,7 +710,7 @@ def should_enter_market(
         score_base=entry_score,
         score_final=score_final,
         required_score=required_score_dinamico,
-        breakout_confirmado=False,
+        breakout_confirmado=bool(atr_exception_candidate),
         regime=regime_unificado,
         setup_ok=True,
         contexto_ok=True,
@@ -679,7 +730,18 @@ def should_enter_market(
     detalhes_saida["trade_quality_sample_count"] = trade_quality_samples
     detalhes_saida["trade_quality_lot_factor"] = float(trade_quality_result.get("lot_factor") or 0.0)
     detalhes_saida["trade_quality_features"] = trade_quality_features
+    detalhes_saida["breakout_atr_exception"] = bool(atr_exception_candidate)
+    detalhes_saida["breakout_atr_exception_reason"] = atr_exception_reason
+    detalhes_saida["breakout_atr_exception_volume_ratio"] = round(float(atr_exception_volume_ratio), 4)
     passou = bool(resultado_decisao.get("permitido"))
+    if atr_exception_candidate and score_final >= required_score_dinamico:
+        logging.info(
+            "[BREAKOUT_ATR_EXCEPTION] sinal aprovado no gate real | side=%s | "
+            "score=%.2f | score_min=%.2f | volume=%.2fx",
+            side.upper(), float(score_final), float(required_score_dinamico),
+            float(atr_exception_volume_ratio),
+        )
+        passou = True
     if trade_quality_result.get("decisao") == "bloqueado":
         logging.info(
             "ðŸš« Entrada bloqueada pelo Trade Quality | lado=%s | prob=%.4f | motivo=%s",
