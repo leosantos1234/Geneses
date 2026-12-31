@@ -2241,11 +2241,14 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
         )
         if candle_stale and time.time() - ultimo_alerta_candle_parado >= candle_alert_interval_seconds:
             logging.warning(
-                "[CANDLE_STALE] Nenhum novo candle observado por %.1fs | limite=%.1fs | symbol=%s | timeframe=%sm",
+                "[CANDLE_STALE] feed sem novo candle observado por %.1fs | limite=%.1fs | "
+                "symbol=%s | timeframe=%sm | ultimo_timestamp=%s | "
+                "o ciclo sera reavaliado assim que a exchange publicar candle novo",
                 idade_candle,
                 candle_stale_after_seconds,
                 symbol,
                 interval,
+                ultimo_timestamp,
             )
             ultimo_alerta_candle_parado = time.time()
         logging.info(f"ðŸ”„ Loop ativo {loop_counter}: aguardando novo candle ou evento...")
@@ -4101,13 +4104,18 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 if estado_validacao == "NEGADO" and num_trades < min_trades_validacao
                 else estado_validacao
             )
-            cycle_telemetry["execution_authorized"] = estado_validacao == "APROVADO"
+            cycle_telemetry["macro_authorized"] = estado_validacao == "APROVADO"
+            # This is only the macro/backtest gate.  A real order is not
+            # authorized until the live breakout executor returns a valid
+            # signal and order result below.
+            cycle_telemetry["execution_authorized"] = False
             if decision_id:
                 update_decision_context(
                     decision_id,
                     context={
                         "execution_requested": bool(estado_validacao == "APROVADO"),
-                        "execution_authorized": bool(estado_validacao == "APROVADO"),
+                        "macro_authorized": bool(estado_validacao == "APROVADO"),
+                        "execution_authorized": False,
                         "validation_state": estado_validacao,
                     },
                 )
@@ -4148,7 +4156,7 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                     continue
 
             if estado_validacao == "APROVADO":
-                status_msg = "CONTEXTO APROVADO - AUTORIZADO PARA EXECUCAO"
+                status_msg = "CONTEXTO MACRO APROVADO - AGUARDANDO CONFIRMACAO DO EXECUTOR REAL"
                 logging.info(f"[VALIDACAO] STATUS FINAL: {status_msg}")
 
                 # âœ… BREAKOUT permanece intocado; demais estratÃ©gias ganham telemetria prÃ³pria (logging-only).
@@ -4513,7 +4521,24 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                         symbol,
                         direcao_exec,
                     )
+                    cycle_telemetry["live_execution_attempted"] = True
                     resultado_estrategia = estrategia_execucao(symbol, session)
+                    live_order_result = (
+                        isinstance(resultado_estrategia, (list, tuple))
+                        and len(resultado_estrategia) == 3
+                        and bool(resultado_estrategia[0])
+                    )
+                    cycle_telemetry["live_signal_authorized"] = live_order_result
+                    cycle_telemetry["execution_authorized"] = live_order_result
+                    cycle_telemetry["order_sent"] = live_order_result
+                    cycle_telemetry["execution_result"] = "ORDER_SENT" if live_order_result else "NO_VALID_SIGNAL"
+                    logging.info(
+                        "[LIVE_EXECUTION_RESULT] symbol=%s | signal_authorized=%s | order_sent=%s | result=%s",
+                        symbol,
+                        live_order_result,
+                        live_order_result,
+                        cycle_telemetry["execution_result"],
+                    )
                     logging.info(
                         "[BREAKOUT_EXECUTION] executor retornou | resultado=%s",
                         "sucesso" if resultado_estrategia else "sem_execucao",
