@@ -1928,6 +1928,22 @@ def validar_resultado_backtest(
     if strategy == "BREAKOUT" and status_funil == "evidencia" and direcao in ("buy", "sell") and regime_favoravel:
         return "APROVADO"
 
+    # O breakout confirmado no candle atual é a evidência operacional que o
+    # executor precisa. Um backtest recente negativo deve reduzir a confiança
+    # e continuar registrado, mas não pode transformar o estado em
+    # AGUARDANDO_TRIGGER antes de o executor validar o rompimento ao vivo.
+    # O executor ainda aplica volume, ATR, score, RRR, risco e envia ordem
+    # somente se todos esses gates forem aprovados.
+    if strategy == "BREAKOUT" and setup_confirmado and direcao in ("buy", "sell") and regime_favoravel:
+        logging.info(
+            "[BREAKOUT][MACRO_GATE] setup atual confirmado; liberando executor "
+            "independentemente do resultado histórico | trades=%s | retorno=%.2f%% | score=%.2f",
+            num_trades,
+            retorno,
+            score_estrategia,
+        )
+        return "APROVADO"
+
     if num_trades == 0 and setup_confirmado and direcao in ("buy", "sell") and regime_favoravel:
         return "AGUARDANDO_TRIGGER"
 
