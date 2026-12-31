@@ -31,9 +31,11 @@ def calculate_indicators(df, profile=None):
     try:
         cfg = {"ema_fast": EMA_FAST, "ema_slow": EMA_SLOW, "ema_trend": EMA_TREND}
         if isinstance(profile, dict):
-            cfg.update({"ema_fast": int(profile.get("ema_curta", cfg["ema_fast"])),
-                        "ema_slow": int(profile.get("ema_media", cfg["ema_slow"])),
-                        "ema_trend": int(profile.get("ema_trend", cfg["ema_trend"]))})
+            cfg.update({
+                "ema_fast": int(profile.get("ema_fast_period", profile.get("ema_curta", cfg["ema_fast"]))),
+                "ema_slow": int(profile.get("ema_medium_period", profile.get("ema_media", cfg["ema_slow"]))),
+                "ema_trend": int(profile.get("ema_trend_period", profile.get("ema_trend", cfg["ema_trend"]))),
+            })
         required_columns = ['close', 'high', 'low']
         missing_columns = [col for col in required_columns if col not in df.columns]
         if missing_columns:
@@ -78,15 +80,22 @@ def calculate_indicators(df, profile=None):
         df['Support'] = df['low'].rolling(window=3, min_periods=1).min()
 
         # 🔹 EMA
-        df[f'EMA_{cfg["ema_fast"]}'] = df['close'].ewm(span=cfg["ema_fast"], adjust=False).mean()
-        df[f'EMA_{cfg["ema_slow"]}'] = df['close'].ewm(span=cfg["ema_slow"], adjust=False).mean()
-        df[f'EMA_{cfg["ema_trend"]}'] = df['close'].ewm(span=cfg["ema_trend"], adjust=False).mean()
-        df[f'EMA_{EMA_50}'] = df['close'].ewm(span=EMA_50, adjust=False).mean()
+        for period in (cfg["ema_fast"], cfg["ema_slow"], cfg["ema_trend"]):
+            ema = df['close'].ewm(span=period, adjust=False).mean()
+            # Both names are kept because the breakout engine historically
+            # consumed EMA20 while older modules consumed EMA_20.
+            df[f'EMA_{period}'] = ema
+            df[f'EMA{period}'] = ema
+        ema_medium = df['close'].ewm(span=cfg["ema_slow"], adjust=False).mean()
+        ema_trend = df['close'].ewm(span=cfg["ema_trend"], adjust=False).mean()
+        df['EMA50'] = ema_medium
+        df['EMA200'] = ema_trend
+        df[f'EMA_{EMA_50}'] = ema_medium
 
         # 🔹 Colunas sem sublinhado mantidas para consumidores legados.
         df['EMA12'] = df['close'].ewm(span=12, adjust=False).mean()
         df['EMA26'] = df['close'].ewm(span=26, adjust=False).mean()
-        df['EMA50'] = df['close'].ewm(span=50, adjust=False).mean()
+        df['EMA50'] = ema_medium
 
         # 🔹 Compatibilidade do Regime e de módulos legados que exigem
         # explicitamente as colunas com sublinhado, independentemente do
@@ -94,7 +103,7 @@ def calculate_indicators(df, profile=None):
         df['EMA_12'] = df['EMA12']
         df['EMA_26'] = df['EMA26']
         df['EMA_50'] = df['EMA50']
-        df['EMA_200'] = df['close'].ewm(span=200, adjust=False).mean()
+        df['EMA_200'] = ema_trend
         
         # 🔹 Volume médio
         df['Volume_Media'] = df['volume'].rolling(window=VOLUME_MEDIA, min_periods=1).mean()

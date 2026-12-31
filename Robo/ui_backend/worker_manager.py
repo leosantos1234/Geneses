@@ -24,6 +24,9 @@ ASSET_ENV_FILES = {
     "AVAX": "proximos_Ativos/.env-avax", "ADA": "proximos_Ativos/.env-ada", "LINK": "proximos_Ativos/.env-link",
     "LTC": "proximos_Ativos/.env-ltc", "DOT": "proximos_Ativos/.env-dot",
 }
+# Core production asset set. Additional historical env files remain supported
+# when explicitly selected through GENESIS_ASSET_LIST.
+CORE_ASSETS = ("SOL", "ETH", "BTC", "BNB", "XRP", "AVAX")
 STRATEGIES = {
     "BREAKOUT": "Breakout", "SWING_TREND_FOLLOWING": "Swing trend following", "EARLY_TREND": "Early trend",
     "PULLBACK_TREND_FOLLOWING": "Pullback trend following",
@@ -116,7 +119,11 @@ def available_assets() -> list[dict[str, str]]:
     configured = [item.strip().upper() for item in os.getenv("GENESIS_ASSET_LIST", "").split(",") if item.strip()]
     if configured:
         return [{"id": asset, "label": asset, "env_file": ASSET_ENV_FILES.get(asset, "")} for asset in configured if asset in ASSET_ENV_FILES]
-    return [{"id": asset, "label": asset, "env_file": relative} for asset, relative in ASSET_ENV_FILES.items() if (ROBO_ROOT / relative).is_file()]
+    return [
+        {"id": asset, "label": asset, "env_file": ASSET_ENV_FILES[asset]}
+        for asset in CORE_ASSETS
+        if (ROBO_ROOT / ASSET_ENV_FILES[asset]).is_file()
+    ]
 
 def status() -> list[dict[str, Any]]:
     registry = _read_registry()

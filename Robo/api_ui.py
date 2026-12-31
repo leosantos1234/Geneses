@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 
 from dotenv import load_dotenv
@@ -58,6 +58,25 @@ class UserCreateRequest(BaseModel):
 class WorkerSelectionRequest(BaseModel):
     assets: list[str]
     strategy: str
+
+
+class AssetProfileCreateRequest(BaseModel):
+    asset: str
+    timeframe: str = "5m"
+    profile_name: str = "agressivo"
+    overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+class AssetProfileUpdateRequest(BaseModel):
+    timeframe: str = "5m"
+    profile_name: str = "agressivo"
+    overrides: dict[str, Any]
+
+
+class AssetProfileActivateRequest(BaseModel):
+    timeframe: str = "5m"
+    profile_name: str = "agressivo"
+    version: int | None = None
 
 @app.post("/api/auth/login")
 def login(payload: LoginRequest) -> dict[str, Any]:
@@ -303,6 +322,87 @@ def runtime_options(_user: dict[str, str] = Depends(require_auth)) -> dict[str, 
         repository.ensure_ui_worker_states_table()
         options["workers"] = repository.list_ui_worker_states()
     return options
+
+
+@app.get("/api/ui/strategy-profiles")
+def strategy_profiles(
+    asset: str | None = Query(default=None),
+    timeframe: str = Query(default="5m"),
+    _admin: dict[str, str] = Depends(_require_admin),
+) -> list[dict[str, Any]]:
+    from utils.asset_profile_registry import list_asset_profiles
+    try:
+        return list_asset_profiles(asset=asset, timeframe=timeframe)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Perfis indisponíveis: {type(exc).__name__}") from exc
+
+
+@app.post("/api/ui/strategy-profiles", status_code=201)
+def register_strategy_profile(
+    payload: AssetProfileCreateRequest,
+    _admin: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    from utils.asset_profile_registry import register_asset_profile
+    try:
+        return register_asset_profile(
+            payload.asset,
+            timeframe=payload.timeframe,
+            profile_name=payload.profile_name,
+            overrides=payload.overrides,
+            created_by=_admin.get("email", "ui"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Cadastro indisponível: {type(exc).__name__}") from exc
+
+
+@app.patch("/api/ui/strategy-profiles/{asset}")
+def update_strategy_profile(
+    asset: str,
+    payload: AssetProfileUpdateRequest,
+    _admin: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    from utils.asset_profile_registry import update_asset_profile
+    try:
+        return update_asset_profile(
+            asset,
+            timeframe=payload.timeframe,
+            profile_name=payload.profile_name,
+            overrides=payload.overrides,
+            created_by=_admin.get("email", "ui"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Atualização indisponível: {type(exc).__name__}") from exc
+
+
+@app.post("/api/ui/strategy-profiles/{asset}/activate")
+def activate_strategy_profile(
+    asset: str,
+    payload: AssetProfileActivateRequest,
+    _admin: dict[str, str] = Depends(_require_admin),
+) -> dict[str, Any]:
+    from utils.asset_profile_registry import activate_asset_profile
+    try:
+        return activate_asset_profile(
+            asset,
+            timeframe=payload.timeframe,
+            profile_name=payload.profile_name,
+            version=payload.version,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        # Includes missing/invalid mandatory fields.  Do not turn it into an
+        # activation because the live resolver is intentionally fail-closed.
+        from utils.strategy_profiles import StrategyProfileConfigurationError
+        if isinstance(exc, StrategyProfileConfigurationError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail=f"Ativação indisponível: {type(exc).__name__}") from exc
 
 
 @app.get("/api/ui/workers")

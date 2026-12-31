@@ -270,7 +270,11 @@ from regime.regime_observability import record_regime_evaluation
 from utils.analytical_telemetry import record_canonical_candle, record_closed_1m_candle
 from utils.breakout_runtime_context import resolve_breakout_regime_override
 from utils.execution_path_telemetry import emit_cycle, mark_exit, new_cycle
-from utils.strategy_profiles import resolve_strategy_profile, attach_strategy_profile
+from utils.strategy_profiles import (
+    resolve_strategy_profile,
+    attach_strategy_profile,
+    StrategyProfileConfigurationError,
+)
 from utils.model_risk_policy import model_fallback_policy
 from utils.heartbeat import write_heartbeat
 from utils.performance_metrics import record_timing
@@ -2571,7 +2575,30 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             if field in df_5m_regime_raw.columns:
                 regime_candle[field] = last_closed.get(field)
 
-        strategy_profile = resolve_strategy_profile(symbol, "5m")
+        try:
+            strategy_profile = resolve_strategy_profile(symbol, "5m")
+        except StrategyProfileConfigurationError as exc:
+            reason = str(exc)
+            logging.error(
+                "[STRATEGY_PROFILE_BLOCKED] ativo=%s timeframe=5m motivo=%s | entrada bloqueada",
+                symbol, reason,
+            )
+            mark_exit(cycle_telemetry, "STRATEGY_PROFILE", f"PRE_STRATEGY_PROFILE_INVALID:{reason}")
+            emit_cycle(cycle_telemetry, "cycle_exit")
+            time.sleep(10)
+            continue
+        cycle_telemetry.update({
+            "asset": strategy_profile.get("asset", str(symbol).upper()),
+            "timeframe": strategy_profile.get("timeframe", "5m"),
+            "profile_version": strategy_profile.get("profile_version", strategy_profile.get("version")),
+            "config_hash": strategy_profile.get("config_hash"),
+            "profile_valid": True,
+        })
+        logging.info(
+            "[STRATEGY_PROFILE_CONTEXT] asset=%s timeframe=%s profile_version=%s config_hash=%s",
+            cycle_telemetry["asset"], cycle_telemetry["timeframe"],
+            cycle_telemetry["profile_version"], cycle_telemetry["config_hash"],
+        )
         df_1m = attach_strategy_profile(calculate_indicators(df_1m, profile=strategy_profile), strategy_profile)
         df_5m = attach_strategy_profile(calculate_indicators(df_5m, profile=strategy_profile), strategy_profile)
         df_15m = attach_strategy_profile(calculate_indicators(df_15m, profile=strategy_profile), strategy_profile)
@@ -2980,7 +3007,12 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 configurador = RegimeConfigurator()
 
                 # 1) Detectar o regime com o df principal jÃ¡ preparado
-                regime = detector.detectar(df_5m_regime, symbol=symbol)
+                profile_regime = int((strategy_profile or {}).get("regime", 0) or 0)
+                regime = (
+                    profile_regime
+                    if profile_regime in (1, 2, 3, 4)
+                    else detector.detectar(df_5m_regime, symbol=symbol)
+                )
                 logging.info(f"ðŸ“Š Regime detectado para {symbol}: {regime}")
                 regime_diag = detector.last_diagnostics or {}
                 logging.info(

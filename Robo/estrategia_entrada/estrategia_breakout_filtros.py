@@ -46,7 +46,7 @@ from utils.breakout_observability import (
 from utils.breakout_runtime_context import build_breakout_evaluation_kwargs, regime_authority_metadata
 from utils.closed_candles import select_closed_candles
 from utils.trend_forensics import build_trend_forensics
-from utils.strategy_profiles import resolve_strategy_profile
+from utils.strategy_profiles import resolve_strategy_profile, validate_operational_profile
 symbol = get_ativos_env()[0]
 interval = os.getenv("INTERVAL", "1")
 
@@ -174,6 +174,36 @@ def obter_config_validacao():
     from utils.config_validacao import obter_config_validacao as _obter_config_validacao_global
 
     return _obter_config_validacao_global()
+
+
+def _profile_from_df(df, profile=None):
+    """Return the immutable profile attached to the current execution snapshot."""
+    if isinstance(profile, dict):
+        return profile
+    attrs = getattr(df, "attrs", {}) if df is not None else {}
+    candidate = attrs.get("strategy_profile") if isinstance(attrs, dict) else None
+    return candidate if isinstance(candidate, dict) else {}
+
+
+def _profile_float(df, profile, key, env_name, default):
+    cfg = _profile_from_df(df, profile)
+    if key in cfg and cfg.get(key) is not None:
+        try:
+            return float(cfg[key])
+        except (TypeError, ValueError):
+            logging.error("[STRATEGY_PROFILE] valor inválido | campo=%s", key)
+            return float(default)
+    return _safe_env_float(env_name, default)
+
+
+def _profile_stop_params(df, profile):
+    cfg = _profile_from_df(df, profile)
+    return {
+        "tese_stop": False,
+        "atr_mult": float(cfg.get("stop_atr_multiplier", _safe_env_float("ATR_MULT", 1.0))),
+        "rrr": float(cfg.get("target_rrr", BREAKOUT_RRR_ALVO)),
+        "sr_lookback": int(cfg.get("support_lookback", _safe_env_int("SR_LOOKBACK", 20))),
+    }
 
 
 
@@ -342,12 +372,11 @@ def _is_high_volume_breakout_candidate(df: pd.DataFrame, profile: dict | None = 
     if df is None or df.empty or not required.issubset(set(df.columns)) or len(df) < 2:
         return False
     try:
-        threshold = float(
-            (profile or {}).get(
-                "breakout_high_volume_exception_ratio",
-                os.getenv("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0),
-            )
-        )
+        profile = _profile_from_df(df, profile)
+        threshold = float(profile.get(
+            "high_volume_exception_ratio",
+            profile.get("breakout_high_volume_exception_ratio", os.getenv("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0)),
+        ))
         if threshold <= 0:
             return False
 
@@ -555,11 +584,11 @@ def detect_breakout(
             diagnostics.update({"primary_reason": reason, **details})
 
     # === Parâmetros das EMAs (agora totalmente flexíveis) ===
-    profile = profile or {}
-    EMA_CURTA = int(profile.get("ema_curta", os.getenv("EMA_CURTA", 20)))
-    EMA_MEDIA = int(profile.get("ema_media", os.getenv("EMA_MEDIA", 50)))
-    EMA_LONGA = int(profile.get("ema_longa", os.getenv("EMA_LONGA", 200)))
-    EMA_TREND = int(profile.get("ema_trend", os.getenv("EMA_TREND", EMA_LONGA)))
+    profile = _profile_from_df(df, profile)
+    EMA_CURTA = int(profile.get("ema_fast_period", profile.get("ema_curta", os.getenv("EMA_CURTA", 20))))
+    EMA_MEDIA = int(profile.get("ema_medium_period", profile.get("ema_media", os.getenv("EMA_MEDIA", 50))))
+    EMA_LONGA = int(profile.get("ema_long_period", profile.get("ema_longa", os.getenv("EMA_LONGA", 200))))
+    EMA_TREND = int(profile.get("ema_trend_period", profile.get("ema_trend", os.getenv("EMA_TREND", EMA_LONGA))))
 
     col_ema_curta = f"EMA{EMA_CURTA}"
     col_ema_media = f"EMA{EMA_MEDIA}"
@@ -588,7 +617,7 @@ def detect_breakout(
             )
             _set_failure("REGIME_NOT_ELIGIBLE", regime=regime)
             return None
-        min_confirmacoes = int(perfil["breakout_confirmations"])
+            min_confirmacoes = int(profile.get("confirmations_required", perfil["breakout_confirmations"]))
 
     # 🔒 Sanidade dos dados
     if "Resistance" not in df.columns or "Support" not in df.columns:
@@ -769,7 +798,8 @@ def confirm_breakout(df, profile: dict | None = None):
         support = float(df["Support"].iloc[-2])
         volume = float(df["volume"].iloc[-1])
         volume_mean = float(df["volume"].rolling(20, min_periods=1).mean().iloc[-1])
-        min_volume_ratio = float((profile or {}).get("breakout_min_volume_ratio", os.getenv("BREAKOUT_MIN_VOLUME_RATIO", 1.0)))
+        profile = _profile_from_df(df, profile)
+        min_volume_ratio = float(profile.get("volume_min_ratio", profile.get("breakout_min_volume_ratio", os.getenv("BREAKOUT_MIN_VOLUME_RATIO", 1.0))))
         close_breakout = close > resistance or close < support
         volume_confirmed = volume >= volume_mean * min_volume_ratio
         logging.info(
@@ -786,7 +816,7 @@ def confirm_breakout(df, profile: dict | None = None):
 
 
 
-def check_volatility(df):
+def check_volatility(df, profile: dict | None = None):
     """
     Avalia a volatilidade de forma adaptativa e inteligente:
     - Considera ATR relativo ao preço (em fração)
@@ -809,8 +839,11 @@ def check_volatility(df):
         return False
 
     # === Carrega thresholds e modo do .env ===
-    atr_min_pct = _safe_env_float("THRESHOLD_ATR_MIN", 0.001)  # ex: 0.0001 → 0.01%
-    atr_max_pct = _safe_env_float("THRESHOLD_ATR_MAX", 0.012)  # ex: 0.60 → 60%
+    profile = _profile_from_df(df, profile)
+    atr_min_pct = float(profile.get("atr_min_pct", _safe_env_float("THRESHOLD_ATR_MIN", 0.001)))
+    atr_max_pct = float(profile.get("atr_max_pct", _safe_env_float("THRESHOLD_ATR_MAX", 0.012)))
+    if atr_max_pct <= 0:
+        atr_max_pct = float("inf")
     force_aggressive = os.getenv("FORCE_AGGRESSIVE_MODE", "false").lower() == "true"
     modo_rigor = "agressivo" if force_aggressive else os.getenv("MODO_RIGOR", "moderado").lower()
 
@@ -885,7 +918,7 @@ def check_volatility(df):
 
 
 
-def _validar_filtros_env_breakout(df):
+def _validar_filtros_env_breakout(df, profile: dict | None = None):
     """
     Aplica filtros basicos do .env (ATR/RSI/VOLUME) para bloquear entrada.
     Usa ATR_PCT_MIN/MAX, RSI_MINIMO/MAXIMO e VOLUME_MINIMO quando definidos.
@@ -903,11 +936,14 @@ def _validar_filtros_env_breakout(df):
         logging.warning("[BREAKOUT] Env filters: falha ao ler indicadores: %s", e)
         return False
 
-    atr_pct_min = os.getenv("ATR_PCT_MIN")
-    atr_pct_max = os.getenv("ATR_PCT_MAX")
+    profile = _profile_from_df(df, profile)
+    atr_pct_min = profile.get("atr_min_pct", os.getenv("ATR_PCT_MIN"))
+    atr_pct_max = profile.get("atr_max_pct", os.getenv("ATR_PCT_MAX"))
+    if float(atr_pct_max or 0) <= 0:
+        atr_pct_max = None
     rsi_min = os.getenv("RSI_MINIMO")
     rsi_max = os.getenv("RSI_MAXIMO")
-    vol_min = os.getenv("VOLUME_MINIMO")
+    volume_min_ratio = profile.get("volume_min_ratio")
 
     motivos = []
 
@@ -940,10 +976,12 @@ def _validar_filtros_env_breakout(df):
             except Exception:
                 pass
 
-    if volume is not None and vol_min:
+    if volume is not None and volume_min_ratio is not None and "volume" in df.columns:
         try:
-            if volume < float(vol_min):
-                motivos.append(f"VOLUME_MINIMO ({volume:.2f} < {vol_min})")
+            volume_mean = float(pd.to_numeric(df["volume"], errors="coerce").rolling(20, min_periods=1).mean().iloc[-1])
+            ratio = volume / volume_mean if volume_mean > 0 else 0.0
+            if ratio < float(volume_min_ratio):
+                motivos.append(f"VOLUME_RATIO ({ratio:.2f} < {volume_min_ratio})")
         except Exception:
             pass
 
@@ -1340,7 +1378,11 @@ def executar_backtest_breakout(
 ):
     trades = []
     strategy_profile = strategy_profile or getattr(df_original, "attrs", {}).get("strategy_profile")
-    strategy_profile = strategy_profile or resolve_strategy_profile(symbol, "5m")
+    # Backtests may intentionally run from an isolated .env.  Live workers do
+    # not use this fallback; their activation path requires an ACTIVE DB row.
+    strategy_profile = strategy_profile or resolve_strategy_profile(
+        symbol, "5m", allow_env_fallback=True
+    )
     natural_runtime_context = natural_runtime_context if isinstance(natural_runtime_context, dict) else None
     natural_runtime = bool(
         natural_runtime_context
@@ -1389,7 +1431,7 @@ def executar_backtest_breakout(
 
     df = deepcopy(df_original).reset_index(drop=True)
     df.attrs["strategy_profile"] = dict(strategy_profile)
-    df = calculate_breakout_levels(df, period=int(strategy_profile.get("breakout_level_lookback", 5)))
+    df = calculate_breakout_levels(df, period=int(strategy_profile.get("breakout_lookback", strategy_profile.get("breakout_level_lookback", 5))))
     df = calculate_indicators(df, profile=strategy_profile)
 
     breakout_lineage = {}
@@ -1407,9 +1449,13 @@ def executar_backtest_breakout(
     # ================= REGIME GATE - BREAKOUT =================
     try:
         symbol_env = (symbol or os.getenv("SYMBOL", "") or os.getenv("ATIVOS", "") or os.getenv("PAR", "")).strip().upper()
+        profile_regime = int(strategy_profile.get("regime", 0) or 0)
         if regime_override in (1, 2, 3, 4):
             regime_atual = int(regime_override)
             logging.info(f"[BREAKOUT] Regime override aplicado: {regime_atual}")
+        elif profile_regime in (1, 2, 3, 4):
+            regime_atual = profile_regime
+            logging.info(f"[BREAKOUT] Regime do perfil aplicado: {regime_atual}")
         else:
             regime_atual = RegimeDetector().detectar(df, symbol=symbol_env or "DESCONHECIDO")
     except Exception as e:
@@ -1572,7 +1618,7 @@ def executar_backtest_breakout(
             evaluation.stage("STRUCTURE_AVAILABLE", "NOT_APPLICABLE", reason_code="IMPULSE_RESET_WAIT")
             evaluation.finish("EVALUATED")
             continue
-        df_slice = calculate_breakout_levels(df_slice, period=int(strategy_profile.get("breakout_level_lookback", 5)))
+        df_slice = calculate_breakout_levels(df_slice, period=int(strategy_profile.get("breakout_lookback", strategy_profile.get("breakout_level_lookback", 5))))
         structure_ok = all(name in df_slice.columns for name in ("Resistance", "Support"))
         evaluation.stage("STRUCTURE_AVAILABLE", "PASS" if structure_ok else "FAIL",
                          reason_code=None if structure_ok else "NO_STRUCTURE")
@@ -1620,7 +1666,7 @@ def executar_backtest_breakout(
         volume_mean = float(df_slice["volume"].rolling(20, min_periods=1).mean().iloc[-1]) if "volume" in df_slice.columns else None
         evaluation.stage("VOLUME_CONFIRMATION", "PASS" if confirmacao else "FAIL",
                          observed_value=(volume_value / volume_mean if volume_mean else None),
-                         threshold=str(strategy_profile.get("breakout_min_volume_ratio", 1.0)), operator=">=",
+                         threshold=str(strategy_profile.get("volume_min_ratio", strategy_profile.get("breakout_min_volume_ratio", 1.0))), operator=">=",
                          reason_code=None if confirmacao else "VOLUME_NOT_CONFIRMED")
         if not confirmacao:
             evaluation.finish("RAW_BREAKOUT_DETECTED")
@@ -1681,6 +1727,7 @@ def executar_backtest_breakout(
             sentimento_geral=sentimento_geral,
             symbol=symbol,
             regime_override=regime_override,
+            profile=strategy_profile,
         )
         entrada_valida = bool(score_auth.get("autorizado"))
         score_value = float(score_auth.get("score_calculado", 0) or 0)
@@ -1810,7 +1857,7 @@ def executar_backtest_breakout(
             df_entry,
             entry_price,
             side,
-            params={"tese_stop": False, "rrr": BREAKOUT_RRR_ALVO},
+            params=_profile_stop_params(df_entry, strategy_profile),
         )
 
 
@@ -1838,7 +1885,8 @@ def executar_backtest_breakout(
             return None, None, None
 
         # BREAKOUT nunca opera abaixo do RRR mínimo, inclusive em modo agressivo.
-        if rrr < BREAKOUT_MIN_RRR:
+        profile_min_rrr = float(strategy_profile.get("target_rrr", BREAKOUT_MIN_RRR))
+        if rrr < profile_min_rrr:
             logging.warning({
                 "timestamp": str(datetime.now()),
                 "motivo": f"RRR ({rrr:.2f}) abaixo do mínimo permitido para modo '{modo_operacao}'",
@@ -1850,7 +1898,7 @@ def executar_backtest_breakout(
                 "EMA200": ema200,
             })
             evaluation.stage("RRR_VALIDATION", "FAIL", observed_value=rrr,
-                             threshold=BREAKOUT_MIN_RRR, operator=">=", reason_code="RRR_REJECTED")
+                             threshold=profile_min_rrr, operator=">=", reason_code="RRR_REJECTED")
             evaluation.finish("TRIGGER_CONFIRMED")
             return None, None, None
         else:
@@ -2512,13 +2560,14 @@ def aplicar_regras_validacao_breakout(df):
 
 
 
-def calcular_score_completo(df, side, sentimento_geral):
+def calcular_score_completo(df, side, sentimento_geral, profile=None):
     """
     Calcula o score total para validação de entrada.
     Cada critério possui seu próprio bloco, protegido contra falta de coluna.
     Se faltar algum indicador, usa valor default ou ignora o critério.
     """
 
+    profile = _profile_from_df(df, profile)
     score = 0
     score_maximo = 0
     criterios = {}
@@ -2837,10 +2886,16 @@ def calcular_score_completo(df, side, sentimento_geral):
     }
 
 
-def _breakout_high_volume_exception(df, side, score_final, score_minimo, score_pct, score_pct_requerido):
+def _breakout_high_volume_exception(df, side, score_final, score_minimo, score_pct, score_pct_requerido, profile=None):
     """Allow a confirmed high-volume breakout to bypass only the percentage gate."""
     try:
-        threshold = _safe_env_float("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0)
+        profile = _profile_from_df(df, profile)
+        if profile.get("high_volume_exception_enabled") is False:
+            return False, "high_volume_exception_disabled"
+        threshold = float(profile.get(
+            "high_volume_exception_ratio",
+            profile.get("breakout_high_volume_exception_ratio", _safe_env_float("BREAKOUT_HIGH_VOLUME_EXCEPTION_RATIO", 3.0)),
+        ))
         state = df.attrs.get("genesis_breakout", {}) if hasattr(df, "attrs") else {}
         direction = str(state.get("direction", "")).lower()
         expected_direction = "bullish" if side == "buy" else "bearish"
@@ -2874,12 +2929,13 @@ def _breakout_high_volume_exception(df, side, score_final, score_minimo, score_p
         return False, "exception_evaluation_failed"
 
 
-def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None, regime_override=None):
+def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None, regime_override=None, profile=None):
     """
     Usa o score apenas para autorizar ou vetar o lado proposto pelo Breakout.
     Nao compara BUY vs SELL.
     """
-    if side == "sell" and _rsi_extreme_sell_block(df):
+    profile = _profile_from_df(df, profile)
+    if side == "sell" and _rsi_extreme_sell_block(df, profile):
         return {
             "autorizado": False,
             "score_calculado": 0,
@@ -2898,7 +2954,7 @@ def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None,
             "criterios": {},
         }
 
-    criterios = calcular_score_completo(df, side=side, sentimento_geral=sentimento_geral)
+    criterios = calcular_score_completo(df, side=side, sentimento_geral=sentimento_geral, profile=profile)
     score_final = criterios.get("score", 0)
     score_pct = criterios.get("score_pct", 0)
 
@@ -2911,7 +2967,7 @@ def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None,
     configurator = RegimeConfigurator()
     regime = configurator.get(regime_id)
 
-    score_minimo = regime["score_min"]
+    score_minimo = float(profile.get("score_min", regime["score_min"]))
     score_pct_requerido = regime["score_pct"]
     modo = regime["modo"]
 
@@ -2934,7 +2990,7 @@ def autorizar_score_breakout(df, side, sentimento_geral="positivo", symbol=None,
     motivo_excecao = None
     if not autorizado:
         excecao_aplicada, motivo_excecao = _breakout_high_volume_exception(
-            df, side, score_final, score_minimo, score_pct, score_pct_requerido
+            df, side, score_final, score_minimo, score_pct, score_pct_requerido, profile
         )
         autorizado = excecao_aplicada
     motivo_veto = None
@@ -3545,7 +3601,18 @@ def _breakout(
 ):
     global ultimo_candle_processado
     logging.info(f"🚀 Iniciando Breakout Trading para {symbol}")
-    logging.info(f"🔎 ENV: ATR_MIN={os.getenv('THRESHOLD_ATR_MIN')} | ATR_MAX={os.getenv('THRESHOLD_ATR_MAX')}")
+    try:
+        strategy_profile = resolve_strategy_profile(symbol, "5m")
+        validate_operational_profile(strategy_profile)
+    except Exception as exc:
+        logging.error("[STRATEGY_PROFILE_BLOCKED] ativo=%s timeframe=5m motivo=%s | ordem nao enviada", symbol, exc)
+        return None, None, None
+    logging.info(
+        "[STRATEGY_PROFILE_CONTEXT] asset=%s timeframe=%s profile_version=%s config_hash=%s origem=%s status=%s",
+        strategy_profile.get("asset", str(symbol).upper()), strategy_profile.get("timeframe", "5m"),
+        strategy_profile.get("profile_version", strategy_profile.get("version")),
+        strategy_profile.get("config_hash"), strategy_profile.get("source"), strategy_profile.get("status"),
+    )
 
     # --- FLAGS GERAIS (antes do try) ---
     lock_criado = False
@@ -3681,23 +3748,28 @@ def _breakout(
     set_ultimo_candle(str(candle_atual), symbol)
 
     # 3. Indicadores e validação
-    df = calculate_indicators(df)
-    df, pronto_reset = _apply_impulse_reset(df)
+    df = calculate_indicators(df, profile=strategy_profile)
+    if hasattr(df, "attrs"):
+        df.attrs["strategy_profile"] = dict(strategy_profile)
+    df, pronto_reset = _apply_impulse_reset(df, strategy_profile)
     if not pronto_reset:
         logging.warning("[BREAKOUT] Impulso recente: aguardando nova base antes de disparar.")
         return None, None, None
-    df = calculate_breakout_levels(df)
+    df = calculate_breakout_levels(
+        df,
+        period=int(strategy_profile.get("breakout_lookback", strategy_profile.get("breakout_level_lookback", 5))),
+    )
     df = aplicar_regras_validacao_breakout(df)
     ema50 = float(df["EMA50"].iloc[-1]) if "EMA50" in df.columns else float(df["close"].iloc[-1])
     ema200 = float(df["EMA200"].iloc[-1]) if "EMA200" in df.columns else float(df["close"].iloc[-1])
 
         
     # 🚦 Filtro de regime de mercado (volatilidade mínima)
-    if not check_volatility(df):
+    if not check_volatility(df, strategy_profile):
         logging.warning("🚫 Volatilidade insuficiente. Mercado lateral.")
         return None, None, None
 
-    if not _validar_filtros_env_breakout(df):
+    if not _validar_filtros_env_breakout(df, strategy_profile):
         return None, None, None
 
     # 4. Detecta sinal
@@ -3707,7 +3779,7 @@ def _breakout(
             regime_para_breakout = RegimeDetector().detectar(df, symbol=symbol)
         except Exception:
             regime_para_breakout = 2
-    breakout_signal = detect_breakout(df, regime=regime_para_breakout)
+    breakout_signal = detect_breakout(df, regime=regime_para_breakout, profile=strategy_profile)
     if breakout_signal == "bullish":
         side = "buy"
     elif breakout_signal == "bearish":
@@ -3746,6 +3818,7 @@ def _breakout(
         sentimento_geral=sentimento_geral,
         symbol=symbol,
         regime_override=regime_override,
+        profile=strategy_profile,
     )
     score_final = score_auth.get("score_calculado", 0)
     logging.info(
@@ -3848,6 +3921,7 @@ def _breakout(
         sentimento_geral=sentimento_geral,
         symbol=symbol,
         regime_override=regime_override,
+        profile=strategy_profile,
     )
     score_final = score_auth.get("score_calculado", 0)
     logging.info(
@@ -3885,15 +3959,16 @@ def _breakout(
             df,
             preco_base_sl,
             side,
-            params={"tese_stop": False, "rrr": BREAKOUT_RRR_ALVO},
+            params=_profile_stop_params(df, strategy_profile),
         )
 
-        rrr = calcular_rrr(preco_base_sl, stop_loss, take_profit, min_rrr=BREAKOUT_MIN_RRR)
-        if rrr is None or rrr < BREAKOUT_MIN_RRR:
+        min_rrr = float(strategy_profile.get("target_rrr", BREAKOUT_MIN_RRR))
+        rrr = calcular_rrr(preco_base_sl, stop_loss, take_profit, min_rrr=min_rrr)
+        if rrr is None or rrr < min_rrr:
             logging.warning(
                 "[BREAKOUT] Entrada bloqueada: RRR inválido (rrr=%s, mínimo=%.2f).",
                 rrr,
-                BREAKOUT_MIN_RRR,
+                min_rrr,
             )
             return None, None, None
 
@@ -3903,7 +3978,7 @@ def _breakout(
 
 
         # --- Gestão de risco (BASEADA NA ENTRADA CONFIRMADA) ---
-        risco_percentual = float(os.getenv("RISCO_PERCENTUAL", 0.004))
+        risco_percentual = float(strategy_profile.get("risk_percent", os.getenv("RISCO_PERCENTUAL", 0.004)))
         risco_em_usdt = saldo_disponivel * risco_percentual
 
         # ✅ entrada planejada = preço STOP (trigger) de confirmação
@@ -4015,15 +4090,15 @@ def _breakout(
             df,
             entry_price_real,
             side,
-            params={"tese_stop": False, "rrr": BREAKOUT_RRR_ALVO},
+            params=_profile_stop_params(df, strategy_profile),
         )
 
-        rrr_real = calcular_rrr(entry_price_real, stop_loss, take_profit, min_rrr=BREAKOUT_MIN_RRR)
-        if rrr_real is None or rrr_real < BREAKOUT_MIN_RRR:
+        rrr_real = calcular_rrr(entry_price_real, stop_loss, take_profit, min_rrr=min_rrr)
+        if rrr_real is None or rrr_real < min_rrr:
             logging.error(
                 "[BREAKOUT] RRR inválido após execução: rrr=%s mínimo=%.2f. Encerramento preventivo.",
                 rrr_real,
-                BREAKOUT_MIN_RRR,
+                min_rrr,
             )
             return None, None, None
 
