@@ -228,9 +228,14 @@ def get_market_data_bybit(symbol, session, interval="60", limit=20):
         # 🔹 Convertendo colunas para tipos numéricos
         numeric_columns = ['open', 'high', 'low', 'close', 'volume', 'turnover']
         df[numeric_columns] = df[numeric_columns].apply(pd.to_numeric, errors='coerce')
+        # O worker principal usa datetime para identificar o candle. Manter o
+        # mesmo formato aqui evita que o executor reavalie outro candle por
+        # comparar timestamp bruto em milissegundos com Timestamp.
+        df['time'] = pd.to_numeric(df['time'], errors='coerce')
+        df['time'] = pd.to_datetime(df['time'], unit='ms', errors='coerce')
 
         # 🔹 Ordenando os dados do mais antigo para o mais recente
-        df = df.sort_values('time')
+        df = df.sort_values('time').reset_index(drop=True)
 
         # 🔍 Logando os últimos 5 candles para depuração
         logging.info(f"📊 Últimos 5 candles recebidos ({symbol}):\n{df.tail()}")
@@ -3529,7 +3534,7 @@ def liberar_lock_fisico(symbol):
 
 
 
-def _breakout(symbol, session, api, regime_override=None, expected_side=None):
+def _breakout(symbol, session, api, regime_override=None, expected_side=None, expected_candle=None):
     global ultimo_candle_processado
     logging.info(f"🚀 Iniciando Breakout Trading para {symbol}")
     logging.info(f"🔎 ENV: ATR_MIN={os.getenv('THRESHOLD_ATR_MIN')} | ATR_MAX={os.getenv('THRESHOLD_ATR_MAX')}")
@@ -3625,6 +3630,27 @@ def _breakout(symbol, session, api, regime_override=None, expected_side=None):
     # 🔄 Verificação de candle novo
     df = df.rename(columns={"time": "timestamp"})
     candle_atual = df["timestamp"].iloc[-1]
+    def _candle_key(value):
+        try:
+            if isinstance(value, (int, float)) or str(value).strip().isdigit():
+                value = pd.to_datetime(int(value), unit="ms")
+            else:
+                value = pd.to_datetime(value)
+            return value.strftime("%Y-%m-%dT%H:%M:%S")
+        except Exception:
+            return str(value).strip()
+
+    expected_candle_key = _candle_key(expected_candle) if expected_candle is not None else None
+    current_candle_key = _candle_key(candle_atual)
+    if expected_candle_key and current_candle_key != expected_candle_key:
+        logging.warning(
+            "[CANDLE_CONTEXT_MISMATCH] setup_candle=%s | executor_candle=%s | "
+            "ordem nao enviada",
+            expected_candle_key,
+            current_candle_key,
+        )
+        return None, None, None
+
     ultimo = get_ultimo_candle(symbol)
     if str(candle_atual) == ultimo:
         now = time.time()
