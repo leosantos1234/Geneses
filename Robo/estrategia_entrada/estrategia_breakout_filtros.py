@@ -1971,15 +1971,33 @@ def executar_backtest_breakout(
             qty_abs = abs(float(qty))
 
             if side == "buy":
-                # Regra conservadora: se stop e take ocorrerem no mesmo candle,
-                # assume-se o stop primeiro.
-                if float(df["low"].iloc[j]) <= stop_loss:
-                    resultado = (entry_price - stop_loss) * qty_abs
-                    saldo -= resultado
-                    perdas.append(resultado)
-                    num_losses += 1
+                stop_hit = float(df["low"].iloc[j]) <= stop_loss
+                take_hit = take_profit is not None and float(df["high"].iloc[j]) >= take_profit
+
+                # Quando os dois níveis aparecem no mesmo candle, mantemos a
+                # política conservadora de stop primeiro. O log só é chamado
+                # de conflito quando os dois níveis foram realmente tocados.
+                if stop_hit:
+                    resultado = (stop_loss - entry_price) * qty_abs
+                    saldo += resultado
                     atingiu_sl = True
-                    logging.info(f"[CONFLITO INTRABAR] BUY -> STOP primeiro (candle {j})")
+                    motivo_saida = "stop_gain" if resultado > 0 else "stop"
+                    if resultado > 0:
+                        lucros.append(resultado)
+                        num_wins += 1
+                        exit_counts["stop_gain"] += 1
+                    elif resultado < 0:
+                        perdas.append(abs(resultado))
+                        num_losses += 1
+                        exit_counts["stop"] += 1
+                    else:
+                        exit_counts["stop"] += 1
+                    if take_hit:
+                        logging.info(f"[CONFLITO INTRABAR] BUY -> STOP primeiro (candle {j})")
+                    logging.info(
+                        f"[EXIT] side=BUY motivo={motivo_saida.upper()} candle={j} "
+                        f"entry={entry_price:.6f} exit={stop_loss:.6f} pnl={resultado:.6f}"
+                    )
                     trades.append({
                         "data": str(df["time"].iloc[j]),
                         "data_entrada": str(df["time"].iloc[entry_idx]),
@@ -1987,13 +2005,12 @@ def executar_backtest_breakout(
                         "preco_entrada": entry_price,
                         "preco_saida": stop_loss,
                         "qty": qty,
-                        "lucro": -resultado,
-                        "motivo_saida": "stop",
+                        "lucro": resultado,
+                        "motivo_saida": motivo_saida,
                         "regime": regime_candle
                     })
-                    exit_counts["stop"] += 1
                     break
-                elif take_profit is not None and float(df["high"].iloc[j]) >= take_profit:
+                elif take_hit:
                     resultado = (take_profit - entry_price) * qty_abs
                     saldo += resultado
                     lucros.append(resultado)
@@ -2037,15 +2054,32 @@ def executar_backtest_breakout(
 
             # SELL
             else:
-                # Regra conservadora: stop primeiro quando ambos os níveis
-                # aparecem dentro do mesmo candle.
-                if float(df["high"].iloc[j]) >= stop_loss:
-                    resultado = (stop_loss - entry_price) * qty_abs
-                    saldo -= resultado
-                    perdas.append(resultado)
-                    num_losses += 1
+                stop_hit = float(df["high"].iloc[j]) >= stop_loss
+                take_hit = take_profit is not None and float(df["low"].iloc[j]) <= take_profit
+
+                # Stop primeiro apenas quando stop e take foram tocados no
+                # mesmo candle; caso contrário, registra-se o motivo real.
+                if stop_hit:
+                    resultado = (entry_price - stop_loss) * qty_abs
+                    saldo += resultado
                     atingiu_sl = True
-                    logging.info(f"[CONFLITO INTRABAR] SELL -> STOP primeiro (candle {j})")
+                    motivo_saida = "stop_gain" if resultado > 0 else "stop"
+                    if resultado > 0:
+                        lucros.append(resultado)
+                        num_wins += 1
+                        exit_counts["stop_gain"] += 1
+                    elif resultado < 0:
+                        perdas.append(abs(resultado))
+                        num_losses += 1
+                        exit_counts["stop"] += 1
+                    else:
+                        exit_counts["stop"] += 1
+                    if take_hit:
+                        logging.info(f"[CONFLITO INTRABAR] SELL -> STOP primeiro (candle {j})")
+                    logging.info(
+                        f"[EXIT] side=SELL motivo={motivo_saida.upper()} candle={j} "
+                        f"entry={entry_price:.6f} exit={stop_loss:.6f} pnl={resultado:.6f}"
+                    )
                     trades.append({
                         "data": str(df["time"].iloc[j]),
                         "data_entrada": str(df["time"].iloc[entry_idx]),
@@ -2053,13 +2087,12 @@ def executar_backtest_breakout(
                         "preco_entrada": entry_price,
                         "preco_saida": stop_loss,
                         "qty": qty,
-                        "lucro": -resultado,
-                        "motivo_saida": "stop",
+                        "lucro": resultado,
+                        "motivo_saida": motivo_saida,
                         "regime": regime_candle
                     })
-                    exit_counts["stop"] += 1
                     break
-                elif take_profit is not None and float(df["low"].iloc[j]) <= take_profit:
+                elif take_hit:
                     resultado = (entry_price - take_profit) * qty_abs
                     saldo += resultado
                     lucros.append(resultado)
@@ -2105,7 +2138,11 @@ def executar_backtest_breakout(
 
         # ⚠️ Esse bloco vem DEPOIS do loop!
         if not atingiu_tp and not atingiu_sl:
-            preco_final = df["close"].iloc[min(entry_idx + 10, len(df) - 1)]  # preço após 10 candles
+            # O timeout deve usar o último candle efetivamente avaliado, e não
+            # sempre entry+10, que podia encerrar o trade antes do fim do
+            # horizonte e distorcer o PnL do backtest.
+            exit_idx = max(entry_idx, min(limite_j - 1, len(df) - 1))
+            preco_final = df["close"].iloc[exit_idx]
             qty_abs = abs(float(qty))
             resultado = (preco_final - entry_price) * qty_abs if side == "buy" else (entry_price - preco_final) * qty_abs
 
@@ -2121,7 +2158,7 @@ def executar_backtest_breakout(
             else:
                 logging.info(f"🔸 Encerramento neutro após timeout. Saldo: {saldo:.2f}")            
             trades.append({
-                "data": str(df["time"].iloc[min(entry_idx + 10, len(df) - 1)]),
+                "data": str(df["time"].iloc[exit_idx]),
                 "data_entrada": str(df["time"].iloc[entry_idx]),
                 "side": side,
                 "preco_entrada": entry_price,
@@ -2140,8 +2177,21 @@ def executar_backtest_breakout(
 
         resultados.append(saldo)
 
-    # Recalcula estatisticas pelo PnL real dos trades para classificar corretamente
-    # ganhos por stop/trailing (stop_gain) como vitorias.
+    # Reconcilia o saldo com o PnL dos trades. Assim, o resumo não pode
+    # apresentar lucro agregado diferente da soma das saídas individuais.
+    pnl_total_trades = sum(float(t.get("lucro", 0) or 0) for t in trades)
+    saldo_reconciliado = saldo_inicial + pnl_total_trades
+    if not np.isclose(saldo, saldo_reconciliado, rtol=1e-9, atol=1e-8):
+        logging.warning(
+            "[BACKTEST RECONCILIACAO] saldo_incremental=%.8f saldo_por_trades=%.8f diferenca=%.8f",
+            float(saldo),
+            float(saldo_reconciliado),
+            float(saldo - saldo_reconciliado),
+        )
+    saldo = saldo_reconciliado
+
+    # Recalcula estatisticas pelo PnL real dos trades. Stop acima da entrada
+    # (BUY) ou abaixo da entrada (SELL) é stop_gain, não stop_loss.
     pnl_positivos = []
     pnl_negativos = []
     for t in trades:
@@ -2168,8 +2218,9 @@ def executar_backtest_breakout(
         f"avg_offset={avg_trailing_offset:.6f}"
     )
     logging.info(
-        f"[EXIT SUMMARY] take={exit_counts['take']} stop={exit_counts['stop']} "
-        f"timeout={exit_counts['timeout']} stop_gain={exit_counts['stop_gain']}"
+        f"[EXIT SUMMARY] take={exit_counts['take']} stop_loss={exit_counts['stop']} "
+        f"timeout={exit_counts['timeout']} stop_gain={exit_counts['stop_gain']} "
+        f"pnl_total={pnl_total_trades:.8f}"
     )
 
     logging.info(f"🏁 Backtest finalizado. Saldo final: {saldo:.2f}")
@@ -2252,6 +2303,7 @@ def executar_backtest_breakout(
         "lucro_medio": round(lucro_medio, 2),
         "perda_media": round(perda_media, 2),
         "max_drawdown": round(max_drawdown * 100, 2),
+        "exit_counts": dict(exit_counts),
         "trades": trades,
         "relatorio_completo": {
             "estrategia": "BREAKOUT",
@@ -2271,6 +2323,7 @@ def executar_backtest_breakout(
             "lucro_medio": round(lucro_medio, 2),
             "perda_media": round(perda_media, 2),
             "max_drawdown_pct": round(max_drawdown * 100, 2),
+            "exit_counts": dict(exit_counts),
             "trades": trades
         }
     }
