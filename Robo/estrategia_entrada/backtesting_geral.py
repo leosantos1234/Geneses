@@ -1348,7 +1348,12 @@ def executar_backtest_completo(df, sentimento, capital_inicial=1000, regime_over
             f"| m?trica={metrica} | winrate={avaliacoes[nome]['winrate']}"
         )
 
-    if not avaliacoes:
+    # Em uma estratégia fixa, a ausência de evidência histórica não pode
+    # encerrar o ciclo antes do probe do setup atual. O bloco de seleção mais
+    # abaixo trata esse caso e permite que o executor aplique os gates finais
+    # (score, ATR, RRR, risco e execução). Para o modo combinado/ranking,
+    # continua valendo o bloqueio quando nenhuma estratégia foi avaliada.
+    if not avaliacoes and not fixed_strategy_mode:
         logging.info("[FUNIL][NO-TRADE] Nenhuma estratÃ©gia vÃ¡lida; sem operaÃ§Ã£o.")
         logging.info("[SIM][FUNIL] Nenhuma vencedora (todas sem_trade ou erro).")
         return None, {"regime": regime, "candidatas": list(candidatas.keys()), "sem_trade": list(sem_trade)}, {}
