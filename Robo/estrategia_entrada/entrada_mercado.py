@@ -376,7 +376,38 @@ def should_enter_market(
                         f"ðŸš« {side.upper()} bloqueado por tendÃªncia macro | EMA50={ema50_now:.4f} | EMA200={ema200_now:.4f} | "
                         f"slope={slope:.6f} | gap={gap_pct:.4%}"
                     )
-                    return _retornar(False, 0, None, reason)
+                    macro_gate_details = {
+                        "entry_stage": "MACRO_GATE",
+                        "score_calculated": False,
+                        "score_returned": 0.0,
+                        "macro_gate_applies": True,
+                        "macro_trend": macro_trend,
+                        "trend_up": bool(trend_up),
+                        "trend_down": bool(trend_down),
+                        "ema50": round(ema50_now, 8),
+                        "ema200": round(ema200_now, 8),
+                        "slope": round(slope, 8),
+                        "gap_pct": round(gap_pct, 8),
+                        "slope_pct": round(slope_pct, 8),
+                        "min_gap_pct": trend_min_gap_pct,
+                        "min_slope_pct": trend_min_slope_pct,
+                        "reason": reason,
+                    }
+                    logging.warning(
+                        "[ENTRY_SCORE_TRACE] side=%s stage=MACRO_GATE "
+                        "score_calculated=false score_returned=0 reason=%s "
+                        "macro_trend=%s ema50=%.8f ema200=%.8f slope=%.8f "
+                        "gap_pct=%.6f%% slope_pct=%.6f%%",
+                        side.upper(),
+                        reason,
+                        macro_trend,
+                        ema50_now,
+                        ema200_now,
+                        slope,
+                        gap_pct * 100,
+                        slope_pct * 100,
+                    )
+                    return _retornar(False, 0, None, reason, macro_gate_details)
 
     # ================================================================
     # ðŸ§  SENTIMENTO (externo ou interno)

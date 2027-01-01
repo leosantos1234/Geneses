@@ -32,3 +32,11 @@ def test_source_requires_confirmed_breakout_and_current_volume_for_macro_excepti
     assert 'volume_ratio < threshold' in source
     assert 'score_final >= required_score_dinamico' in source
     assert '[BREAKOUT_MACRO_EXCEPTION]' in source
+
+
+def test_source_traces_macro_gate_zero_before_score_calculation():
+    source = ENTRY_SOURCE.read_text(encoding="utf-8")
+    assert '"entry_stage": "MACRO_GATE"' in source
+    assert '"score_calculated": False' in source
+    assert '"score_returned": 0.0' in source
+    assert '[ENTRY_SCORE_TRACE]' in source
