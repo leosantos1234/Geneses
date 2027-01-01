@@ -1894,7 +1894,17 @@ def executar_backtest_breakout(
             evaluation.stage("RRR_VALIDATION", "FAIL", observed_value=None,
                              threshold=BREAKOUT_MIN_RRR, operator=">=", reason_code="RRR_UNAVAILABLE")
             evaluation.finish("TRIGGER_CONFIRMED")
-            return None, None, None
+            return {
+                "estrategia": "BREAKOUT",
+                "direcao": side,
+                "autorizado": False,
+                "sem_trade": True,
+                "entry_triggered": False,
+                "motivo": "RRR_UNAVAILABLE",
+                "rrr": None,
+                "target_rrr": float(strategy_profile.get("target_rrr", BREAKOUT_MIN_RRR)),
+                "num_trades": 0,
+            }
 
         # BREAKOUT nunca opera abaixo do RRR mínimo, inclusive em modo agressivo.
         profile_min_rrr = float(strategy_profile.get("target_rrr", BREAKOUT_MIN_RRR))
@@ -1912,7 +1922,17 @@ def executar_backtest_breakout(
             evaluation.stage("RRR_VALIDATION", "FAIL", observed_value=rrr,
                              threshold=profile_min_rrr, operator=">=", reason_code="RRR_REJECTED")
             evaluation.finish("TRIGGER_CONFIRMED")
-            return None, None, None
+            return {
+                "estrategia": "BREAKOUT",
+                "direcao": side,
+                "autorizado": False,
+                "sem_trade": True,
+                "entry_triggered": False,
+                "motivo": "RRR_REJECTED",
+                "rrr": float(rrr),
+                "target_rrr": float(profile_min_rrr),
+                "num_trades": 0,
+            }
         else:
             logging.info(f"✅ RRR válido: {rrr:.2f} | Modo: {modo_operacao}")
             evaluation.stage("RRR_VALIDATION", "PASS", observed_value=rrr,
