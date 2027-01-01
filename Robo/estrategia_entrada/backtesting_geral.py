@@ -1582,29 +1582,44 @@ def executar_backtest_completo(df, sentimento, capital_inicial=1000, regime_over
         # continua sendo a validacao fixa; o setup atual e o unico gate de
         # entrada.
         if selected_strategy not in avaliacoes:
-            for nome, s in setup_now.items():
+            selected_setup = setup_now.get(selected_strategy, {})
+            if isinstance(selected_setup, dict) and selected_setup.get("ok"):
+                # Uma estrategia fixa nao deve ser eliminada apenas porque o
+                # backtest historico nao produziu trades/evidencia suficiente.
+                # O setup atual confirmado e encaminhado ao executor, que
+                # continua responsavel pelos gates de volume, ATR, score, RRR
+                # e risco antes de enviar qualquer ordem.
+                vencedor = selected_strategy
                 logging.info(
-                    "[ESTRATEGIA FIXA][SETUP] %s ok=%s side=%s reason=%s score=%s",
-                    nome, s.get("ok"), s.get("side"), s.get("reason"), s.get("score"),
+                    "[ESTRATEGIA FIXA][SETUP ATUAL] %s confirmado; "
+                    "backtest historico sem evidencia nao bloqueia o executor.",
+                    selected_strategy,
                 )
-            logging.info(
-                "[ESTRATEGIA FIXA][NO-TRADE] %s sem setup atual confirmado; "
-                "nao ha selecao de outra estrategia.",
-                selected_strategy,
-            )
-            return None, {
-                "regime": regime,
-                "regime_atual": regime,
-                "regime_dominante": regime_dominante,
-                "regime_historico": regime_historico,
-                "candidatas": list(candidatas.keys()),
-                "sem_trade": list(sem_trade),
-                "setup_now": setup_now,
-                "no_trade_reason": "sem_setup_atual",
-                "strategy_selection": selected_strategy,
-                "fixed_strategy": True,
-            }, {}
-        vencedor = selected_strategy
+            else:
+                for nome, s in setup_now.items():
+                    logging.info(
+                        "[ESTRATEGIA FIXA][SETUP] %s ok=%s side=%s reason=%s score=%s",
+                        nome, s.get("ok"), s.get("side"), s.get("reason"), s.get("score"),
+                    )
+                logging.info(
+                    "[ESTRATEGIA FIXA][NO-TRADE] %s sem setup atual confirmado; "
+                    "nao ha selecao de outra estrategia.",
+                    selected_strategy,
+                )
+                return None, {
+                    "regime": regime,
+                    "regime_atual": regime,
+                    "regime_dominante": regime_dominante,
+                    "regime_historico": regime_historico,
+                    "candidatas": list(candidatas.keys()),
+                    "sem_trade": list(sem_trade),
+                    "setup_now": setup_now,
+                    "no_trade_reason": "sem_setup_atual",
+                    "strategy_selection": selected_strategy,
+                    "fixed_strategy": True,
+                }, {}
+        else:
+            vencedor = selected_strategy
         logging.info(
             "[ESTRATEGIA FIXA] estrategia configurada=%s; ranking entre estrategias "
             "desativado; setup atual permanece gate de entrada (ok=%s).",
