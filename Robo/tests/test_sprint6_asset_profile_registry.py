@@ -44,6 +44,15 @@ def test_live_resolver_uses_only_active_enabled_profiles():
     assert "AND status='ACTIVE' AND enabled=TRUE" in source
 
 
+def test_breakout_operational_migration_centralizes_remaining_knobs():
+    migration = (ROOT / "ops" / "migrations" / "020_breakout_profile_operational_fields.sql").read_text(encoding="utf-8")
+    for field in ("breakout_margin", "volume_lookback", "delta_min_breakout", "confirmation_factor_atr", "entry_timeout_seconds", "score_weight_breakout"):
+        assert f"ADD COLUMN IF NOT EXISTS {field}" in migration
+    source = (ROOT / "utils" / "strategy_profiles.py").read_text(encoding="utf-8")
+    assert '"breakout_margin"' in source
+    assert '"entry_timeout_seconds"' in source
+
+
 def test_core_asset_set_is_exactly_the_requested_set():
     assert set(CORE_ASSETS) == {"SOL", "ETH", "BTC", "BNB", "XRP", "AVAX"}
 

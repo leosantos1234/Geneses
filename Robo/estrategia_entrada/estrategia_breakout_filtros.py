@@ -293,7 +293,7 @@ def calcular_tamanho_lote(risco_em_usdt, stop_distance, preco_atual, saldo_dispo
 
 
 
-def confirmar_entrada_com_criterios(df, side, is_backtest=False):
+def confirmar_entrada_com_criterios(df, side, is_backtest=False, profile=None):
     # Filtro de tendencia real (ATR% e inclinacao de EMAs)
     try:
         if df is None or len(df) < 2:
@@ -311,9 +311,10 @@ def confirmar_entrada_com_criterios(df, side, is_backtest=False):
         incl_fast = abs(ema_fast - ema_slow) / close if close else 0.0
         incl_slow = abs(ema50 - ema200) / close if close else 0.0
 
-        min_atr_pct = float(os.getenv("BREAKOUT_MIN_ATR_PCT", "0") or 0)
-        min_fast = float(os.getenv("BREAKOUT_MIN_EMA_SLOPE_FAST", "0") or 0)
-        min_slow = float(os.getenv("BREAKOUT_MIN_EMA_SLOPE_SLOW", "0") or 0)
+        profile = _profile_from_df(df, profile)
+        min_atr_pct = float(profile.get("trend_min_atr_pct", os.getenv("BREAKOUT_MIN_ATR_PCT", "0") or 0))
+        min_fast = float(profile.get("trend_min_ema_slope_fast", os.getenv("BREAKOUT_MIN_EMA_SLOPE_FAST", "0") or 0))
+        min_slow = float(profile.get("trend_min_ema_slope_slow", os.getenv("BREAKOUT_MIN_EMA_SLOPE_SLOW", "0") or 0))
 
         logging.info(
             "[BREAKOUT] Trend gate: ATR%%=%.2f (min %s), FAST=%.6f (min %s), SLOW=%.6f (min %s)",
@@ -336,7 +337,7 @@ def confirmar_entrada_com_criterios(df, side, is_backtest=False):
     Confirma a entrada com base nos critérios definidos e no modo de validação configurado (.env).
     """
     sentimento_simulado = "positivo" if side == "buy" else "negativo"
-    criterios = calcular_score_completo(df, side=side, sentimento_geral=sentimento_simulado)
+    criterios = calcular_score_completo(df, side=side, sentimento_geral=sentimento_simulado, profile=profile)
     score_final = criterios.pop("score", 0)
 
     # 🔄 Usa o modo de validação do .env
@@ -380,13 +381,14 @@ def _is_high_volume_breakout_candidate(df: pd.DataFrame, profile: dict | None = 
         if threshold <= 0:
             return False
 
+        volume_lookback = int(profile.get("volume_lookback", 20))
         levels = calculate_breakout_levels(df.copy())
         close = float(levels["close"].iloc[-1])
         resistance = float(levels["Resistance"].iloc[-2])
         support = float(levels["Support"].iloc[-2])
         atr = float(levels["ATR"].iloc[-1])
         volume = float(levels["volume"].iloc[-1])
-        volume_mean = float(levels["volume"].rolling(20, min_periods=1).mean().iloc[-1])
+        volume_mean = float(levels["volume"].rolling(volume_lookback, min_periods=1).mean().iloc[-1])
         if not all(np.isfinite(value) for value in (close, resistance, support, atr, volume, volume_mean)):
             return False
         if atr <= 0 or volume_mean <= 0 or volume / volume_mean < threshold:
@@ -585,6 +587,7 @@ def detect_breakout(
 
     # === Parâmetros das EMAs (agora totalmente flexíveis) ===
     profile = _profile_from_df(df, profile)
+    breakout_margin = float(profile.get("breakout_margin", breakout_margin))
     EMA_CURTA = int(profile.get("ema_fast_period", profile.get("ema_curta", os.getenv("EMA_CURTA", 20))))
     EMA_MEDIA = int(profile.get("ema_medium_period", profile.get("ema_media", os.getenv("EMA_MEDIA", 50))))
     EMA_LONGA = int(profile.get("ema_long_period", profile.get("ema_longa", os.getenv("EMA_LONGA", 200))))
@@ -670,8 +673,9 @@ def detect_breakout(
     # --- Regra de ambiguidade: ambos lados aprovados ---
     if score_buy >= min_score and score_sell >= min_score:
         delta_scores = abs(score_buy - score_sell)
-        if delta_scores < DELTA_MINIMO_BREAKOUT:
-            logging.warning(f"⚖️ MERCADO INDEFINIDO | BUY={score_buy}, SELL={score_sell}, Δ={delta_scores:.2f} < {DELTA_MINIMO_BREAKOUT}")
+        delta_min = float(profile.get("delta_min_breakout", DELTA_MINIMO_BREAKOUT))
+        if delta_scores < delta_min:
+            logging.warning(f"⚖️ MERCADO INDEFINIDO | BUY={score_buy}, SELL={score_sell}, Δ={delta_scores:.2f} < {delta_min}")
             _set_failure("BREAKOUT_AMBIGUOUS", score_buy=score_buy, score_sell=score_sell)
             return None
         lado_vencedor = "buy" if score_buy > score_sell else "sell"
@@ -797,8 +801,9 @@ def confirm_breakout(df, profile: dict | None = None):
         resistance = float(df["Resistance"].iloc[-2])
         support = float(df["Support"].iloc[-2])
         volume = float(df["volume"].iloc[-1])
-        volume_mean = float(df["volume"].rolling(20, min_periods=1).mean().iloc[-1])
         profile = _profile_from_df(df, profile)
+        volume_lookback = int(profile.get("volume_lookback", 20))
+        volume_mean = float(df["volume"].rolling(volume_lookback, min_periods=1).mean().iloc[-1])
         min_volume_ratio = float(profile.get("volume_min_ratio", profile.get("breakout_min_volume_ratio", os.getenv("BREAKOUT_MIN_VOLUME_RATIO", 1.0))))
         close_breakout = close > resistance or close < support
         volume_confirmed = volume >= volume_mean * min_volume_ratio
@@ -857,7 +862,8 @@ def check_volatility(df, profile: dict | None = None):
     corpo_pct = corpo_frac * 100
     volume = safe_float(candle.get("volume"), 0.0)
     volume_series = pd.to_numeric(df["volume"], errors="coerce")
-    volume_mean = volume_series.rolling(20, min_periods=1).mean().iloc[-1]
+    volume_lookback = int(profile.get("volume_lookback", 20))
+    volume_mean = volume_series.rolling(volume_lookback, min_periods=1).mean().iloc[-1]
     volume_mean = safe_float(volume_mean, 0.0)
     volume_ratio = volume / (volume_mean + 1e-9) if volume_mean > 0 else 0.0
     if not np.isfinite(volume_ratio):
@@ -978,7 +984,7 @@ def _validar_filtros_env_breakout(df, profile: dict | None = None):
 
     if volume is not None and volume_min_ratio is not None and "volume" in df.columns:
         try:
-            volume_mean = float(pd.to_numeric(df["volume"], errors="coerce").rolling(20, min_periods=1).mean().iloc[-1])
+            volume_mean = float(pd.to_numeric(df["volume"], errors="coerce").rolling(int(profile.get("volume_lookback", 20)), min_periods=1).mean().iloc[-1])
             ratio = volume / volume_mean if volume_mean > 0 else 0.0
             if ratio < float(volume_min_ratio):
                 motivos.append(f"VOLUME_RATIO ({ratio:.2f} < {volume_min_ratio})")
@@ -1163,7 +1169,7 @@ def calculate_stop_take_trailing(price, atr_value, side="buy", api=None, symbol=
 
 
 
-def avaliar_respiro(df, side: str, lookback=30):
+def avaliar_respiro(df, side: str, lookback=30, volume_lookback=20):
     """
     Detecta 'respiro' (pullback) após um impulso e diz se:
       - respiro_em_andamento: ainda voltando para média/zona
@@ -1191,7 +1197,7 @@ def avaliar_respiro(df, side: str, lookback=30):
     # Médias/Zonas
     ema20  = df["close"].ewm(span=20, adjust=False).mean().iloc[-1]
     ema50  = df["close"].ewm(span=50, adjust=False).mean().iloc[-1]
-    v_med  = df["volume"].rolling(20, min_periods=1).mean().iloc[-1]
+    v_med  = df["volume"].rolling(int(volume_lookback), min_periods=1).mean().iloc[-1]
     v_atual= df["volume"].iloc[-1]
 
     # Suporte/Resistência recentes
@@ -1667,7 +1673,7 @@ def executar_backtest_breakout(
 
         confirmacao = confirm_breakout(df_slice, profile=strategy_profile)
         volume_value = float(df_slice["volume"].iloc[-1]) if "volume" in df_slice.columns else None
-        volume_mean = float(df_slice["volume"].rolling(20, min_periods=1).mean().iloc[-1]) if "volume" in df_slice.columns else None
+        volume_mean = float(df_slice["volume"].rolling(int(strategy_profile.get("volume_lookback", 20)), min_periods=1).mean().iloc[-1]) if "volume" in df_slice.columns else None
         evaluation.stage("VOLUME_CONFIRMATION", "PASS" if confirmacao else "FAIL",
                          observed_value=(volume_value / volume_mean if volume_mean else None),
                          threshold=str(strategy_profile.get("volume_min_ratio", strategy_profile.get("breakout_min_volume_ratio", 1.0))), operator=">=",
@@ -1835,10 +1841,11 @@ def executar_backtest_breakout(
                 preco_breakout=preco_atual,
                 side=side,
                 tr=tr_valor,
-                fator_confirmacao=FATOR_CONFIRMACAO_TR,
+                fator_confirmacao=float(strategy_profile.get("confirmation_factor_atr", FATOR_CONFIRMACAO_TR)),
             )
             intervalo_min = int(os.getenv("INTERVAL", 5))
-            max_wait_candles = max(1, int(TIMEOUT_ENTRADA_SEGUNDOS / max(intervalo_min, 1) / 60))
+            timeout_seconds = int(strategy_profile.get("entry_timeout_seconds", TIMEOUT_ENTRADA_SEGUNDOS))
+            max_wait_candles = max(1, int(timeout_seconds / max(intervalo_min, 1) / 60))
             trigger_hit = False
             for k in range(i + entry_delay, min(i + max_wait_candles, len(df) - 1) + 1):
                 if side == "buy" and float(df["high"].iloc[k]) >= preco_confirmacao:
@@ -1875,7 +1882,7 @@ def executar_backtest_breakout(
 
         # 📊 Calcular e validar RRR
         rrr = float(os.getenv("RRR_ALVO", os.getenv("RRR", 2.2))) if take_profit is None else calcular_rrr(entry_price, stop_loss, take_profit, min_rrr=1.5)
-        modo_operacao = os.getenv("MODO_VALIDACAO", "agressivo").lower()
+        modo_operacao = str(strategy_profile.get("modo_validacao", os.getenv("MODO_VALIDACAO", "agressivo"))).lower()
 
         # --- Verificação robusta de RRR ---
         if rrr is None:
@@ -2485,7 +2492,7 @@ def obter_detalhes_ordem_ativa(api, symbol):
 
 
 
-def aplicar_regras_validacao_breakout(df):
+def aplicar_regras_validacao_breakout(df, profile=None):
     """
     Aplica filtros técnicos para Breakout Trading com critérios flexíveis:
     - Volume acima da média (ou afrouxado no agressivo)
@@ -2505,9 +2512,10 @@ def aplicar_regras_validacao_breakout(df):
         df['tendencia_favoravel'] = df['EMA50'] > df['EMA200']
 
         # ?Y"? Filtro de tend??ncia real (ATR% + inclina????o de EMA)
-        min_atr_pct = float(os.getenv("BREAKOUT_MIN_ATR_PCT", 0.08))  # em %
-        min_ema_fast = float(os.getenv("BREAKOUT_MIN_EMA_SLOPE_FAST", 0.0012))
-        min_ema_slow = float(os.getenv("BREAKOUT_MIN_EMA_SLOPE_SLOW", 0.002))
+        profile = _profile_from_df(df, profile)
+        min_atr_pct = float(profile.get("trend_min_atr_pct", os.getenv("BREAKOUT_MIN_ATR_PCT", 0.08)))  # em %
+        min_ema_fast = float(profile.get("trend_min_ema_slope_fast", os.getenv("BREAKOUT_MIN_EMA_SLOPE_FAST", 0.0012)))
+        min_ema_slow = float(profile.get("trend_min_ema_slope_slow", os.getenv("BREAKOUT_MIN_EMA_SLOPE_SLOW", 0.002)))
 
         close = df["close"]
         atr = df["ATR"] if "ATR" in df.columns else None
@@ -2540,7 +2548,7 @@ def aplicar_regras_validacao_breakout(df):
         df['forca_candle_confirmada'] = df['forca_candle'] > 0.4
 
         # ===== PATCH MODO AGRESSIVO (libera filtros!) =====
-        modo_validacao = os.getenv("MODO_VALIDACAO", "moderado").strip().lower()
+        modo_validacao = str(profile.get("modo_validacao", os.getenv("MODO_VALIDACAO", "moderado"))).strip().lower()
         if modo_validacao == "agressivo":
             # Afrouxa TODOS os critérios principais (true para tudo)
             df['volume_confirmado'] = True
@@ -2617,28 +2625,28 @@ def calcular_score_completo(df, side, sentimento_geral, profile=None):
 
     # --- Definição dos PESOS dos critérios (carrega do .env ou usa default) ---
     pesos = {
-        "volume": float(os.getenv("PESO_VOLUME", 1)),
-        "rsi": float(os.getenv("PESO_RSI", 1.5)),
-        "sma": float(os.getenv("PESO_SMA", 1)),
-        "rompimento": float(os.getenv("PESO_ROMPIMENTO", 2)),
-        "ema": float(os.getenv("PESO_EMA", 1)),
-        "momentum": float(os.getenv("PESO_MOMENTUM", 1)),
-        "volume_medio": float(os.getenv("PESO_VOLUME_MEDIO", 0.5)),
-        "bollinger": float(os.getenv("PESO_BOLLINGER", 0.5)),
-        "atr": float(os.getenv("PESO_ATR", 1)),
-        "sentimento": float(os.getenv("PESO_SENTIMENTO", 2)),
-        "respiro": float(os.getenv("PESO_RESPIRO", 2))
+        "volume": float(profile.get("score_weight_volume", os.getenv("PESO_VOLUME", 1))),
+        "rsi": float(profile.get("score_weight_rsi", os.getenv("PESO_RSI", 1.5))),
+        "sma": float(profile.get("score_weight_sma", os.getenv("PESO_SMA", 1))),
+        "rompimento": float(profile.get("score_weight_breakout", os.getenv("PESO_ROMPIMENTO", 2))),
+        "ema": float(profile.get("score_weight_ema", os.getenv("PESO_EMA", 1))),
+        "momentum": float(profile.get("score_weight_momentum", os.getenv("PESO_MOMENTUM", 1))),
+        "volume_medio": float(profile.get("score_weight_volume_average", os.getenv("PESO_VOLUME_MEDIO", 0.5))),
+        "bollinger": float(profile.get("score_weight_bollinger", os.getenv("PESO_BOLLINGER", 0.5))),
+        "atr": float(profile.get("score_weight_atr", os.getenv("PESO_ATR", 1))),
+        "sentimento": float(profile.get("score_weight_sentiment", os.getenv("PESO_SENTIMENTO", 2))),
+        "respiro": float(profile.get("score_weight_respiro", os.getenv("PESO_RESPIRO", 2)))
     }
     if BACKTEST_MODE:
         # Reduz impacto do sentimento no backtest para não vetar sinais técnicos válidos
         pesos["sentimento"] = pesos.get("sentimento", 0) * 0.5
 
     # --- Definição dos THRESHOLDS/Configurações (idem acima) ---
-    THRESHOLD_CORPO_PCT_ROMPIMENTO = float(os.getenv("THRESHOLD_CORPO_PCT_ROMPIMENTO", 0.33))
-    THRESHOLD_VOLUME_FORTE        = float(os.getenv("THRESHOLD_VOLUME_FORTE", 0.95))
-    THRESHOLD_BOLLINGER_BUY       = float(os.getenv("THRESHOLD_BOLLINGER_BUY", 0.995))
-    THRESHOLD_BOLLINGER_SELL      = float(os.getenv("THRESHOLD_BOLLINGER_SELL", 1.005))
-    THRESHOLD_ATR_MIN             = _safe_env_float("THRESHOLD_ATR_MIN", 0.003)
+    THRESHOLD_CORPO_PCT_ROMPIMENTO = float(profile.get("breakout_body_threshold", os.getenv("THRESHOLD_CORPO_PCT_ROMPIMENTO", 0.33)))
+    THRESHOLD_VOLUME_FORTE        = float(profile.get("strong_volume_threshold", os.getenv("THRESHOLD_VOLUME_FORTE", 0.95)))
+    THRESHOLD_BOLLINGER_BUY       = float(profile.get("bollinger_buy_threshold", os.getenv("THRESHOLD_BOLLINGER_BUY", 0.995)))
+    THRESHOLD_BOLLINGER_SELL      = float(profile.get("bollinger_sell_threshold", os.getenv("THRESHOLD_BOLLINGER_SELL", 1.005)))
+    THRESHOLD_ATR_MIN             = float(profile.get("atr_min_pct", _safe_env_float("THRESHOLD_ATR_MIN", 0.003)))
 
  
 
@@ -2673,7 +2681,7 @@ def calcular_score_completo(df, side, sentimento_geral, profile=None):
         if "Volume_Media" in df.columns:
             volume_medio = df["Volume_Media"].iloc[-1]
         elif "volume" in df.columns:
-            volume_medio = df["volume"].rolling(20, min_periods=1).mean().iloc[-1]
+            volume_medio = df["volume"].rolling(int(profile.get("volume_lookback", 20)), min_periods=1).mean().iloc[-1]
         else:
             volume_medio = 1
         if not np.isfinite(volume_medio) or volume_medio <= 0:
@@ -2783,7 +2791,7 @@ def calcular_score_completo(df, side, sentimento_geral, profile=None):
         ultimo_low = _safe_float(ultimo["low"], ultimo_close)
         atr_pct = (atr / ultimo_close) * 100 if ultimo_close > 0 else 0.0
         corpo_pct = abs(ultimo_close - ultimo_open) / (ultimo_high - ultimo_low + 1e-9) * 100
-        vol_media = _safe_float(df["volume"].rolling(20, min_periods=1).mean().iloc[-1] if "volume" in df.columns else volume_medio, volume_medio)
+        vol_media = _safe_float(df["volume"].rolling(int(profile.get("volume_lookback", 20)), min_periods=1).mean().iloc[-1] if "volume" in df.columns else volume_medio, volume_medio)
         volume_ratio = volume / (vol_media + 1e-9)
         if not np.isfinite(corpo_pct):
             corpo_pct = 0.0
@@ -2843,7 +2851,7 @@ def calcular_score_completo(df, side, sentimento_geral, profile=None):
 
         # Respiro (pullback detectado)
         try:
-            info_respiro = avaliar_respiro(df, side=side, lookback=30)
+            info_respiro = avaliar_respiro(df, side=side, lookback=int(profile.get("respiro_lookback", 30)), volume_lookback=int(profile.get("volume_lookback", 20)))
             criterios["respiro"] = bool(info_respiro["respiro_concluido"])
         except Exception as e:
             criterios["respiro"] = True  # fallback: permite se não avaliar
@@ -2886,7 +2894,7 @@ def calcular_score_completo(df, side, sentimento_geral, profile=None):
         principais = ["volume", "ema", "rsi"]
         confirmados = sum(criterios.get(c, False) for c in principais)
 
-        modo_rigor = os.getenv("MODO_VALIDACAO", "moderado").lower()
+        modo_rigor = str(profile.get("modo_validacao", os.getenv("MODO_VALIDACAO", "moderado"))).lower()
         if modo_rigor == "agressivo":
             minimo_confirmacoes = 0
         elif modo_rigor == "moderado":
@@ -2947,7 +2955,7 @@ def _breakout_high_volume_exception(df, side, score_final, score_minimo, score_p
         support = float(df["Support"].iloc[-2])
         close_breakout = close > resistance if side == "buy" else close < support
         volumes = pd.to_numeric(df["volume"], errors="coerce")
-        volume_mean = float(volumes.rolling(20, min_periods=1).mean().iloc[-1])
+        volume_mean = float(volumes.rolling(int(profile.get("volume_lookback", 20)), min_periods=1).mean().iloc[-1])
         volume_ratio = float(df["volume"].iloc[-1]) / volume_mean if volume_mean > 0 else 0.0
         if not close_breakout or volume_ratio < threshold:
             return False, "high_volume_breakout_conditions_not_met"
@@ -3888,7 +3896,7 @@ def _breakout(
         preco_breakout=preco_sinal,
         side=side,
         tr=tr_valor,
-        fator_confirmacao=FATOR_CONFIRMACAO_TR,
+        fator_confirmacao=float(strategy_profile.get("confirmation_factor_atr", FATOR_CONFIRMACAO_TR)),
     )
 
     if preco_confirmacao is None or preco_confirmacao <= 0:
@@ -3926,12 +3934,12 @@ def _breakout(
 
 
     # 5.1) Anti-entrada precoce (respiro)
-    info_respiro = avaliar_respiro(df, side=side, lookback=30)
-    modo_validacao_atual = os.getenv("MODO_VALIDACAO", "moderado").strip().lower()
+    info_respiro = avaliar_respiro(df, side=side, lookback=int(strategy_profile.get("respiro_lookback", 30)), volume_lookback=int(strategy_profile.get("volume_lookback", 20)))
+    modo_validacao_atual = str(strategy_profile.get("modo_validacao", os.getenv("MODO_VALIDACAO", "moderado"))).strip().lower()
     limiar_score_por_modo = {
-        "agressivo": int(os.getenv("SCORE_RESPIRO_MINIMO_AGRESSIVO", 4)),
-        "moderado": int(os.getenv("SCORE_RESPIRO_MINIMO_MODERADO", 6)),
-        "conservador": int(os.getenv("SCORE_RESPIRO_MINIMO_CONSERVADOR", 8)),
+        "agressivo": float(strategy_profile.get("respiro_score_min_aggressive", os.getenv("SCORE_RESPIRO_MINIMO_AGRESSIVO", 4))),
+        "moderado": float(strategy_profile.get("respiro_score_min_moderate", os.getenv("SCORE_RESPIRO_MINIMO_MODERADO", 6))),
+        "conservador": float(strategy_profile.get("respiro_score_min_conservative", os.getenv("SCORE_RESPIRO_MINIMO_CONSERVADOR", 8))),
     }
     limiar_score = limiar_score_por_modo.get(modo_validacao_atual, 6)
 
@@ -4092,9 +4100,9 @@ def _breakout(
                 preco_breakout=preco_sinal,
                 tr=tr_valor,
                 qty=qty,
-                fator_confirmacao=FATOR_CONFIRMACAO_TR,
-                timeout=TIMEOUT_ENTRADA_SEGUNDOS,
-                intervalo=INTERVALO_VERIFICACAO_ENTRADA,
+                fator_confirmacao=float(strategy_profile.get("confirmation_factor_atr", FATOR_CONFIRMACAO_TR)),
+                timeout=int(strategy_profile.get("entry_timeout_seconds", TIMEOUT_ENTRADA_SEGUNDOS)),
+                intervalo=int(strategy_profile.get("entry_poll_interval_seconds", INTERVALO_VERIFICACAO_ENTRADA)),
                 trade_id=trade_id or f"breakout:{symbol}:{side}:{datetime.utcnow().isoformat()}",
                 decision_timestamp=datetime.utcnow().isoformat(),
             )

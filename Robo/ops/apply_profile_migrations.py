@@ -12,6 +12,7 @@ MIGRATIONS = (
     "017_strategy_calibration_profiles.sql",
     "018_asset_strategy_profile_fields.sql",
     "019_asset_profile_registry.sql",
+    "020_breakout_profile_operational_fields.sql",
 )
 
 
@@ -46,7 +47,7 @@ def main() -> None:
         migrations = conn.execute("""
             SELECT migration_key, status
             FROM genesis_migration_runs
-            WHERE migration_key IN ('strategy-calibration-profile-fields-v2', 'asset-profile-registry-v1')
+            WHERE migration_key IN ('strategy-calibration-profile-fields-v2', 'asset-profile-registry-v1', 'breakout-profile-operational-fields-v1')
             ORDER BY migration_key
         """).fetchall()
         columns = conn.execute("""

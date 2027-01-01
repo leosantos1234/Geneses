@@ -35,6 +35,20 @@ OPERATIONAL_PROFILE_FIELDS = (
     "resistance_lookback", "breakout_lookback", "stop_atr_multiplier",
     "target_rrr", "risk_percent", "high_volume_exception_enabled",
     "high_volume_exception_ratio",
+    "breakout_margin", "volume_lookback", "delta_min_breakout",
+    "confirmation_factor_atr", "entry_timeout_seconds",
+    "entry_poll_interval_seconds", "trend_min_atr_pct",
+    "trend_min_ema_slope_fast", "trend_min_ema_slope_slow",
+    "rsi_extreme_sell_block", "rsi_buy_reversal_max",
+    "rsi_buy_reversal_min_rise", "respiro_lookback", "respiro_weight",
+    "respiro_score_min_aggressive", "respiro_score_min_moderate",
+    "respiro_score_min_conservative", "score_weight_volume",
+    "score_weight_rsi", "score_weight_sma", "score_weight_breakout",
+    "score_weight_ema", "score_weight_momentum", "score_weight_volume_average",
+    "score_weight_bollinger", "score_weight_atr", "score_weight_sentiment",
+    "score_weight_respiro", "breakout_body_threshold",
+    "strong_volume_threshold", "bollinger_buy_threshold",
+    "bollinger_sell_threshold",
 )
 
 
@@ -188,6 +202,26 @@ def validate_operational_profile(
         raise StrategyProfileConfigurationError("PROFILE_VALUE_INVALID:high_volume_exception_enabled")
     if _number("high_volume_exception_ratio") < 0:
         raise StrategyProfileConfigurationError("PROFILE_VALUE_OUT_OF_RANGE:high_volume_exception_ratio")
+    for field in (
+        "breakout_margin", "delta_min_breakout", "confirmation_factor_atr",
+        "trend_min_atr_pct", "trend_min_ema_slope_fast", "trend_min_ema_slope_slow",
+        "rsi_extreme_sell_block", "rsi_buy_reversal_max",
+        "rsi_buy_reversal_min_rise", "respiro_weight",
+        "respiro_score_min_aggressive", "respiro_score_min_moderate",
+        "respiro_score_min_conservative", "score_weight_volume",
+        "score_weight_rsi", "score_weight_sma", "score_weight_breakout",
+        "score_weight_ema", "score_weight_momentum", "score_weight_volume_average",
+        "score_weight_bollinger", "score_weight_atr", "score_weight_sentiment",
+        "score_weight_respiro", "breakout_body_threshold",
+        "strong_volume_threshold", "bollinger_buy_threshold",
+        "bollinger_sell_threshold",
+    ):
+        if _number(field) < 0:
+            raise StrategyProfileConfigurationError(f"PROFILE_VALUE_OUT_OF_RANGE:{field}")
+    for field in ("volume_lookback", "entry_timeout_seconds", "entry_poll_interval_seconds", "respiro_lookback"):
+        value = _number(field)
+        if value < 1 or value != int(value):
+            raise StrategyProfileConfigurationError(f"PROFILE_VALUE_OUT_OF_RANGE:{field}")
     return profile
 
 
@@ -204,7 +238,23 @@ def _load_database_profile(symbol: str, timeframe: str, profile_name: str) -> di
                               support_lookback, resistance_lookback,
                               breakout_lookback, stop_atr_multiplier, target_rrr,
                               risk_percent, high_volume_exception_enabled,
-                              high_volume_exception_ratio, parameters
+                              high_volume_exception_ratio, breakout_margin,
+                              volume_lookback, delta_min_breakout,
+                              confirmation_factor_atr, entry_timeout_seconds,
+                              entry_poll_interval_seconds, trend_min_atr_pct,
+                              trend_min_ema_slope_fast, trend_min_ema_slope_slow,
+                              rsi_extreme_sell_block, rsi_buy_reversal_max,
+                              rsi_buy_reversal_min_rise, respiro_lookback,
+                              respiro_weight, respiro_score_min_aggressive,
+                              respiro_score_min_moderate, respiro_score_min_conservative,
+                              score_weight_volume, score_weight_rsi, score_weight_sma,
+                              score_weight_breakout, score_weight_ema,
+                              score_weight_momentum, score_weight_volume_average,
+                              score_weight_bollinger, score_weight_atr,
+                              score_weight_sentiment, score_weight_respiro,
+                              breakout_body_threshold, strong_volume_threshold,
+                              bollinger_buy_threshold, bollinger_sell_threshold,
+                              parameters
                        FROM strategy_calibration_profiles
                        WHERE symbol=%s AND timeframe=%s AND profile_name=%s
                          AND status='ACTIVE' AND enabled=TRUE
@@ -216,9 +266,10 @@ def _load_database_profile(symbol: str, timeframe: str, profile_name: str) -> di
                 row = cur.fetchone()
         if not row:
             return None
-        parameters = row[21] if isinstance(row[21], dict) else json.loads(row[21])
+        parameters_index = 3 + len(OPERATIONAL_PROFILE_FIELDS)
+        parameters = row[parameters_index] if isinstance(row[parameters_index], dict) else json.loads(row[parameters_index])
         profile = _with_identity(parameters, source="DATABASE", version=str(row[0]))
-        explicit_fields = dict(zip(OPERATIONAL_PROFILE_FIELDS, row[3:21]))
+        explicit_fields = dict(zip(OPERATIONAL_PROFILE_FIELDS, row[3:parameters_index]))
         profile.update(explicit_fields)
         profile.update({"status": row[1], "enabled": row[2]})
         _set_runtime_identity(profile, asset=symbol, timeframe=timeframe)
