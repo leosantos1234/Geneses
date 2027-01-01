@@ -3619,9 +3619,20 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             cycle_telemetry["backtest_started"] = True
             emit_cycle(cycle_telemetry, "backtest_start")
             swing_timeframes = None
+            configured_strategy_for_history = os.getenv(
+                "GENESIS_STRATEGY_SELECTION", ""
+            ).strip().upper().replace(" ", "_")
+            swing_history_strategy_scope = {
+                "",
+                "SWING_TREND_FOLLOWING",
+                "PULLBACK_TREND_FOLLOWING",
+            }
             if (
-                os.getenv("SWING_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
-                or os.getenv("PULLBACK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+                configured_strategy_for_history in swing_history_strategy_scope
+                and (
+                    os.getenv("SWING_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+                    or os.getenv("PULLBACK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+                )
             ):
                 try:
                     swing_timeframes = carregar_timeframes_swing(session, symbol)
@@ -3633,6 +3644,10 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                     )
                 except Exception as exc:
                     logging.warning("[SWING] Falha ao carregar timeframes; candidato não será avaliado: %s", exc)
+            elif configured_strategy_for_history == "BREAKOUT":
+                logging.info(
+                    "[SWING][HISTORY] carregamento ignorado: estrategia fixa BREAKOUT"
+                )
             melhor, relatorio, relatorios_por_estrategia = executar_backtest_completo(
                 df_real,
                 sentimento_global,
