@@ -203,7 +203,7 @@ from utils.risco import calcular_rrr
 # ðŸ“Š EstratÃ©gias auxiliares
 # LSTM Ã© carregado sob demanda no fluxo que realmente o utiliza. Importar
 # TensorFlow no boot bloqueava o primeiro ciclo do worker por tempo excessivo.
-from estrategias.analise_sentimento import obter_sentimento_combinado
+from estrategias.analise_sentimento import obter_sentimento_combinado, testar_sentimento
 from estrategias.validador_ensemble import validar_com_ensemble
 from estrategias.analise_sentimento import NEWS_API_KEY, FONTES, capturar_noticias, analisar_sentimento
 from utils.ml_core import (
@@ -2819,35 +2819,10 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
             termo = "Bitcoin"
             logging.info(f"Iniciando anÃ¡lise de notÃ­cias para o termo: {termo}")
 
-            # Capturar notÃ­cias
-            noticias = capturar_noticias(termo)
-            if not isinstance(noticias, list):
-                logging.error("Erro ao capturar notÃ­cias: retorno invÃ¡lido.")
-                return
-
-            if not noticias:
-                logging.warning("Nenhuma notÃ­cia encontrada.")
-                return
-
-            # Analisar sentimentos
-            resultados = []
-            for noticia in noticias:
-                if isinstance(noticia, dict):
-                    texto_completo = f"{noticia.get('titulo', '')} - {noticia.get('descricao', '')}"
-                    sentimento = analisar_sentimento(texto_completo)
-                    resultados.append(f"Texto: {texto_completo} | Sentimento: {sentimento}")
-                    logging.info(f"Analisado: {texto_completo} | Sentimento: {sentimento}")
-                else:
-                    logging.warning(f"Formato invÃ¡lido de notÃ­cia: {noticia}")
-
-            # Determinar o sentimento geral
-            if resultados:
-                sentimentos = [r.split("| Sentimento: ")[-1].strip() for r in resultados]
-                sentimento_geral = (
-                    "positivo" if sentimentos.count("positivo") > sentimentos.count("negativo")
-                    else "negativo"
-                )
-                logging.info(f"Sentimento geral: {sentimento_geral}")
+            # O resultado agregado tem cache por termo. Evita analisar cada
+            # notÃ­cia novamente em todo ciclo e consumir o limite da OpenAI.
+            sentimento_geral = testar_sentimento(termo)
+            logging.info("Sentimento geral: %s", sentimento_geral)
 
 
             # Executa a estratÃ©gia LSTM

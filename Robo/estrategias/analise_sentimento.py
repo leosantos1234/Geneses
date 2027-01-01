@@ -35,6 +35,11 @@ OPENAI_SENTIMENT_MAX_CALLS = int(os.getenv("OPENAI_SENTIMENT_MAX_CALLS", "4"))
 OPENAI_SENTIMENT_WINDOW_SECONDS = float(os.getenv("OPENAI_SENTIMENT_WINDOW_SECONDS", "60"))
 OPENAI_SENTIMENT_MIN_INTERVAL = float(os.getenv("OPENAI_SENTIMENT_MIN_INTERVAL", "1.0"))
 OPENAI_SENTIMENT_FAILURE_COOLDOWN_SECONDS = float(os.getenv("OPENAI_SENTIMENT_FAILURE_COOLDOWN_SECONDS", "60"))
+# O sentimento agregado nao precisa ser recalculado a cada candle.
+SENTIMENT_RESULT_CACHE_SECONDS = max(
+    float(os.getenv("SENTIMENT_RESULT_CACHE_SECONDS", "3600")),
+    60.0,
+)
 _openai_sentiment_window_started = 0.0
 _openai_sentiment_calls = 0
 _openai_sentiment_last_call = 0.0
@@ -63,6 +68,55 @@ def carregar_json(arquivo):
     except Exception as e:
         logger.warning(f"⚠️ Falha ao ler JSON '{arquivo}': {e}")
         return None
+
+
+def _sentiment_result_cache_path(termo):
+    """Retorna um cache separado para cada termo analisado."""
+    termo_normalizado = "".join(
+        caractere for caractere in str(termo).upper() if caractere.isalnum()
+    ) or "GLOBAL"
+    return cache_path(f"sentimento_cache_{termo_normalizado}.json")
+
+
+def _carregar_sentimento_agregado(termo):
+    """Carrega o sentimento agregado se ainda estiver dentro do TTL."""
+    dados = carregar_json(_sentiment_result_cache_path(termo))
+    if not isinstance(dados, dict):
+        return None
+
+    sentimento = dados.get("sentimento")
+    timestamp = dados.get("timestamp")
+    if sentimento not in {"positivo", "neutro", "negativo"}:
+        return None
+    try:
+        idade = time.time() - float(timestamp)
+    except (TypeError, ValueError):
+        return None
+    if idade < 0 or idade >= SENTIMENT_RESULT_CACHE_SECONDS:
+        return None
+
+    logger.info(
+        "[SENTIMENT][CACHE] reutilizado termo=%s idade=%.0fs ttl=%.0fs resultado=%s",
+        termo,
+        idade,
+        SENTIMENT_RESULT_CACHE_SECONDS,
+        sentimento,
+    )
+    return sentimento
+
+
+def _salvar_sentimento_agregado(termo, sentimento):
+    """Persiste o resultado agregado sem sobrescrever o cache de outro ativo."""
+    if sentimento not in {"positivo", "neutro", "negativo"}:
+        return
+    salvar_json(
+        {
+            "termo": str(termo),
+            "sentimento": sentimento,
+            "timestamp": time.time(),
+        },
+        _sentiment_result_cache_path(termo),
+    )
 
 
 # ============================================
@@ -283,6 +337,10 @@ def analisar_sentimento(texto):
 # 🎯 FUNÇÃO PRINCIPAL
 # ============================================
 def testar_sentimento(termo="Bitcoin"):
+    sentimento_cacheado = _carregar_sentimento_agregado(termo)
+    if sentimento_cacheado is not None:
+        return sentimento_cacheado
+
     carregar_sentimentos_cache()
     noticias = capturar_noticias(termo)
     if not noticias:
@@ -305,6 +363,8 @@ def testar_sentimento(termo="Bitcoin"):
         else "neutro"
     )
 
+    _salvar_sentimento_agregado(termo, sentimento_geral)
+    # Mantem o arquivo legado para compatibilidade com ferramentas antigas.
     salvar_json(sentimento_geral, RESULTADO_CACHE_PATH)
     logger_ia.info(f"🧠 [{termo}] Sentimento final: {sentimento_geral}")
     return sentimento_geral
