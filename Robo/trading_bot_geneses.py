@@ -4138,6 +4138,21 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                         "direcao de execucao alinhada ao setup",
                         direcao,
                     )
+                # Um BREAKOUT fixo pode ser aprovado pelo setup atual mesmo
+                # quando o backtest historico nao produziu score operacional.
+                # Neste ponto ainda nao existe autorizacao de ordem: o
+                # executor recalcula o score real, volume, ATR, RRR e risco.
+                # Usamos apenas o minimo do regime para que a consistencia
+                # macro nao bloqueie o encaminhamento desse setup confirmado.
+                if setup_now_ok and direcao in ("BUY", "SELL") and score_operacional is None:
+                    score_operacional = float(score_minimo)
+                    score_source = "setup_now_gate_minimum"
+                    logging.info(
+                        "[BREAKOUT][SCORE-FALLBACK] setup atual confirmado; "
+                        "score historico ausente, usando minimo do regime=%.2f "
+                        "ate a validacao do executor real.",
+                        score_operacional,
+                    )
 
             if setup_now_ok and status_funil == "sem_evidencia" and direcao in ("BUY", "SELL"):
                 status_funil = "evidencia"
