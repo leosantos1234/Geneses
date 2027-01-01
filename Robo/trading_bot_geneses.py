@@ -4259,8 +4259,27 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 if score_pct_ref is not None:
                     score_pct_ref = float(score_pct_ref)
 
-                if num_trades < min_trades_validacao:
+                # O BREAKOUT confirmado no candle atual é validado pelo
+                # executor dedicado. Portanto, não deve ser bloqueado aqui
+                # por falta de histórico do backtest (por exemplo, os
+                # primeiros ciclos podem ter num_trades=0). Essa exceção é
+                # exclusiva do BREAKOUT; as demais estratégias continuam
+                # exigindo o mínimo histórico configurado.
+                breakout_setup_confirmado = (
+                    estrategia_validacao == "BREAKOUT"
+                    and bool(setup_now_ok)
+                    and direcao_norm in ("BUY", "SELL")
+                    and bool(regime_favoravel)
+                )
+                if num_trades < min_trades_validacao and not breakout_setup_confirmado:
                     inconsistencias.append(f"num_trades={num_trades}<{min_trades_validacao}")
+                elif num_trades < min_trades_validacao and breakout_setup_confirmado:
+                    logging.info(
+                        "[BREAKOUT][CONSISTENCY] setup atual confirmado; "
+                        "dispensando mínimo histórico nesta etapa | trades=%s<%s",
+                        num_trades,
+                        min_trades_validacao,
+                    )
                 if score_operacional is not None and not mm_sem_score_direcional and not (strict_strategy_parity and estrategia_nome_upper in ("SWING_TREND_FOLLOWING", "PULLBACK_TREND_FOLLOWING")) and score_operacional < float(score_minimo):
                     inconsistencias.append(f"score={score_operacional:.2f}<{float(score_minimo):.2f}")
                 if score_pct_ref is not None and not mm_sem_score_direcional and not (strict_strategy_parity and estrategia_nome_upper in ("SWING_TREND_FOLLOWING", "PULLBACK_TREND_FOLLOWING")) and score_pct_ref < float(score_pct_minimo):
