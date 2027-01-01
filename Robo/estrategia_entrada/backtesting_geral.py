@@ -13,7 +13,11 @@ os.environ["MODO_RELAXADO"] = "true"
 
 
 # ImportaÃ§Ãµes dos mÃ³dulos internos
-from estrategia_entrada.estrategia_breakout_filtros import executar_backtest_breakout, confirmar_entrada_com_criterios
+from estrategia_entrada.estrategia_breakout_filtros import (
+    executar_backtest_breakout,
+    calculate_breakout_levels,
+    detect_breakout,
+)
 from estrategia_entrada.estrategia_market_making_lateral import executar_market_making
 from estrategias.analise_sentimento import analisar_sentimento
 from utils.indicadores import calculate_indicators, detectar_tendencia, calcular_volatilidade
@@ -1396,16 +1400,54 @@ def executar_backtest_completo(df, sentimento, capital_inicial=1000, regime_over
                 return {"ok": True, "side": entry.side, "score": float(score), "reason": getattr(entry, "motivo", "ok")}
 
             if nome == "BREAKOUT":
-                # Usa o mesmo validador do breakout, mas no candle atual.
-                # ObservaÃ§Ã£o: retorno Ã© booleano, entÃ£o score Ã© binÃ¡rio por enquanto.
-                sides_to_try = [side_allow] if side_allow else ["buy", "sell"]
-                for side in sides_to_try:
-                    if not side:
-                        continue
-                    ok = bool(confirmar_entrada_com_criterios(df.copy(), side=side, is_backtest=False))
-                    if ok:
-                        return {"ok": True, "side": side, "score": 1.0, "reason": "confirmado"}
-                return {"ok": False, "side": None, "score": 0.0, "reason": "sem_sinal"}
+                # O probe precisa usar o mesmo detector estrutural do executor.
+                # Antes ele chamava confirmar_entrada_com_criterios(), que tem
+                # outra regra de score e podia aprovar um setup que o executor
+                # rejeitaria imediatamente como NO_VALID_SIGNAL.
+                df_probe = df.copy(deep=True)
+                profile_probe = getattr(df_probe, "attrs", {}).get("strategy_profile")
+                if not isinstance(profile_probe, dict):
+                    profile_probe = None
+                df_probe = calculate_indicators(df_probe, profile=profile_probe)
+                df_probe = calculate_breakout_levels(
+                    df_probe,
+                    period=int((profile_probe or {}).get(
+                        "breakout_lookback",
+                        (profile_probe or {}).get("breakout_level_lookback", 5),
+                    )),
+                )
+                diagnostics = {}
+                breakout = detect_breakout(
+                    df_probe,
+                    regime=regime,
+                    profile=profile_probe,
+                    diagnostics=diagnostics,
+                )
+                if breakout not in ("bullish", "bearish"):
+                    return {
+                        "ok": False,
+                        "side": None,
+                        "score": 0.0,
+                        "reason": diagnostics.get("primary_reason", "sem_sinal"),
+                        "diagnostics": diagnostics,
+                    }
+                side = "buy" if breakout == "bullish" else "sell"
+                if side_allow and side != side_allow:
+                    return {
+                        "ok": False,
+                        "side": side,
+                        "score": 0.0,
+                        "reason": "lado_bloqueado",
+                        "diagnostics": diagnostics,
+                    }
+                return {
+                    "ok": True,
+                    "side": side,
+                    "score": 1.0,
+                    "reason": "detector_confirmado",
+                    "diagnostics": diagnostics,
+                    "candle": str(df_probe["time"].iloc[-1]) if "time" in df_probe.columns else str(df_probe.index[-1]),
+                }
 
             if nome == "MEAN_REVERSION":
                 # MR nova: detecta "fundo potencial" (arma stop-limit) sem side-effects de exchange.
