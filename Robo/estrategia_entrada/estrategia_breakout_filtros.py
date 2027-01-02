@@ -206,6 +206,80 @@ def _profile_stop_params(df, profile):
     }
 
 
+def _breakout_trend_confirmation(df, side, profile=None):
+    """Require directional trend confirmation before a BREAKOUT order.
+
+    This is deliberately local to the BREAKOUT detector.  A lateral market may
+    still be valid for Market Making or Mean Reversion, but it is not a valid
+    context for a directional breakout unless the asset profile explicitly
+    disables this gate.
+    """
+    profile = _profile_from_df(df, profile)
+    if profile.get("breakout_require_trend_confirmation", True) is False:
+        return True, "disabled_by_profile", {}
+
+    try:
+        close = float(df["close"].iloc[-1])
+        atr = float(df["ATR"].iloc[-1])
+        fast_period = int(profile.get("ema_fast_period", 20))
+        medium_period = int(profile.get("ema_medium_period", 50))
+        trend_period = int(profile.get("ema_trend_period", profile.get("ema_long_period", 200)))
+
+        def _ema(period, legacy):
+            for name in (f"EMA{period}", f"EMA_{period}", legacy):
+                if name in df.columns:
+                    return float(df[name].iloc[-1])
+            return None
+
+        ema_fast = _ema(fast_period, "EMA12")
+        ema_medium = _ema(medium_period, "EMA50")
+        ema_trend = _ema(trend_period, "EMA200")
+        if close <= 0 or atr <= 0 or None in (ema_fast, ema_medium, ema_trend):
+            return False, "trend_data_invalid", {}
+
+        atr_pct = (atr / close) * 100.0
+        fast_separation = abs(ema_fast - ema_medium) / close
+        slow_separation = abs(ema_medium - ema_trend) / close
+        min_atr_pct = float(profile.get("trend_min_atr_pct", 0.0) or 0.0)
+        min_fast = float(profile.get("trend_min_ema_slope_fast", 0.0) or 0.0)
+        min_slow = float(profile.get("trend_min_ema_slope_slow", 0.0) or 0.0)
+        if side == "buy":
+            directional = ema_fast > ema_medium and ema_medium > ema_trend
+        else:
+            directional = ema_fast < ema_medium and ema_medium < ema_trend
+
+        checks = {
+            "side": side,
+            "atr_pct": round(atr_pct, 6),
+            "atr_min_pct": min_atr_pct,
+            "fast_separation": round(fast_separation, 8),
+            "fast_separation_min": min_fast,
+            "slow_separation": round(slow_separation, 8),
+            "slow_separation_min": min_slow,
+            "directional_ema_alignment": directional,
+        }
+        passed = (
+            directional
+            and atr_pct >= min_atr_pct
+            and fast_separation >= min_fast
+            and slow_separation >= min_slow
+        )
+        if not passed:
+            failed = []
+            if not directional:
+                failed.append("EMA_ALIGNMENT")
+            if atr_pct < min_atr_pct:
+                failed.append("ATR_BELOW_TREND_MIN")
+            if fast_separation < min_fast:
+                failed.append("FAST_EMA_SEPARATION_BELOW_MIN")
+            if slow_separation < min_slow:
+                failed.append("SLOW_EMA_SEPARATION_BELOW_MIN")
+            return False, "BREAKOUT_LATERAL_REGIME_BLOCKED:" + ",".join(failed), checks
+        return True, "trend_confirmed", checks
+    except (TypeError, ValueError, KeyError, IndexError):
+        return False, "trend_data_invalid", {}
+
+
 
 
 
@@ -1381,6 +1455,7 @@ def executar_backtest_breakout(
     decision_trace=None,
     trace_candle_open_time=None,
     strategy_profile=None,
+    continue_on_rejection=False,
 ):
     trades = []
     strategy_profile = strategy_profile or getattr(df_original, "attrs", {}).get("strategy_profile")
@@ -1687,6 +1762,27 @@ def executar_backtest_breakout(
         evaluation.direction_candidate = side.upper()
         evaluation.stage("DIRECTION_DETERMINED", "PASS", observed_value=side, operator="in")
 
+        # O BREAKOUT exige alinhamento direcional real. Sem este gate, o modo
+        # agressivo podia aprovar um mercado lateral com volume e RSI, mesmo
+        # sem tendência confirmada para o lado da ordem.
+        trend_confirmed, trend_reason, trend_checks = _breakout_trend_confirmation(
+            df_slice, side, strategy_profile
+        )
+        evaluation.stage(
+            "TREND_CONFIRMATION",
+            "PASS" if trend_confirmed else "FAIL",
+            observed_value=trend_checks,
+            reason_code=None if trend_confirmed else trend_reason,
+        )
+        if not trend_confirmed:
+            evaluation.primary_blocker = trend_reason
+            logging.info(
+                "[BREAKOUT][LATERAL_GATE] bloqueado | side=%s | motivo=%s | checks=%s",
+                side.upper(), trend_reason, trend_checks,
+            )
+            evaluation.finish("RAW_BREAKOUT_DETECTED")
+            continue
+
         if eth_bearish_buy_blocked(df_slice, side, symbol_env):
             evaluation.primary_blocker = "ETH_PROTECTION_TREND"
             evaluation.stage("EMA_TREND_CONFIRMATION", "FAIL", reason_code="ETH_PROTECTION_TREND")
@@ -1901,6 +1997,8 @@ def executar_backtest_breakout(
             evaluation.stage("RRR_VALIDATION", "FAIL", observed_value=None,
                              threshold=BREAKOUT_MIN_RRR, operator=">=", reason_code="RRR_UNAVAILABLE")
             evaluation.finish("TRIGGER_CONFIRMED")
+            if continue_on_rejection:
+                continue
             return {
                 "estrategia": "BREAKOUT",
                 "direcao": side,
@@ -1929,6 +2027,8 @@ def executar_backtest_breakout(
             evaluation.stage("RRR_VALIDATION", "FAIL", observed_value=rrr,
                              threshold=profile_min_rrr, operator=">=", reason_code="RRR_REJECTED")
             evaluation.finish("TRIGGER_CONFIRMED")
+            if continue_on_rejection:
+                continue
             return {
                 "estrategia": "BREAKOUT",
                 "direcao": side,

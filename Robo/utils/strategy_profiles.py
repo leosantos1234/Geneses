@@ -48,7 +48,7 @@ OPERATIONAL_PROFILE_FIELDS = (
     "score_weight_bollinger", "score_weight_atr", "score_weight_sentiment",
     "score_weight_respiro", "breakout_body_threshold",
     "strong_volume_threshold", "bollinger_buy_threshold",
-    "bollinger_sell_threshold",
+    "bollinger_sell_threshold", "breakout_require_trend_confirmation",
 )
 
 
@@ -200,6 +200,8 @@ def validate_operational_profile(
         raise StrategyProfileConfigurationError("PROFILE_VALUE_OUT_OF_RANGE:risk_percent")
     if not isinstance(profile["high_volume_exception_enabled"], (bool, int)):
         raise StrategyProfileConfigurationError("PROFILE_VALUE_INVALID:high_volume_exception_enabled")
+    if not isinstance(profile["breakout_require_trend_confirmation"], (bool, int)):
+        raise StrategyProfileConfigurationError("PROFILE_VALUE_INVALID:breakout_require_trend_confirmation")
     if _number("high_volume_exception_ratio") < 0:
         raise StrategyProfileConfigurationError("PROFILE_VALUE_OUT_OF_RANGE:high_volume_exception_ratio")
     for field in (
@@ -254,6 +256,7 @@ def _load_database_profile(symbol: str, timeframe: str, profile_name: str) -> di
                               score_weight_sentiment, score_weight_respiro,
                               breakout_body_threshold, strong_volume_threshold,
                               bollinger_buy_threshold, bollinger_sell_threshold,
+                              breakout_require_trend_confirmation,
                               parameters
                        FROM strategy_calibration_profiles
                        WHERE symbol=%s AND timeframe=%s AND profile_name=%s

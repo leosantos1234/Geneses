@@ -96,6 +96,7 @@ def sol_profile():
         "strong_volume_threshold": 0.95,
         "bollinger_buy_threshold": 0.995,
         "bollinger_sell_threshold": 1.005,
+        "breakout_require_trend_confirmation": True,
     }
 
 

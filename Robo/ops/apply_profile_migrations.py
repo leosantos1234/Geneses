@@ -13,6 +13,7 @@ MIGRATIONS = (
     "018_asset_strategy_profile_fields.sql",
     "019_asset_profile_registry.sql",
     "020_breakout_profile_operational_fields.sql",
+    "021_breakout_trend_confirmation_gate.sql",
 )
 
 
@@ -47,14 +48,14 @@ def main() -> None:
         migrations = conn.execute("""
             SELECT migration_key, status
             FROM genesis_migration_runs
-            WHERE migration_key IN ('strategy-calibration-profile-fields-v2', 'asset-profile-registry-v1', 'breakout-profile-operational-fields-v1')
+            WHERE migration_key IN ('strategy-calibration-profile-fields-v2', 'asset-profile-registry-v1', 'breakout-profile-operational-fields-v1', 'breakout-trend-confirmation-gate-v1')
             ORDER BY migration_key
         """).fetchall()
         columns = conn.execute("""
             SELECT COUNT(*)
             FROM information_schema.columns
             WHERE table_name='strategy_calibration_profiles'
-              AND column_name IN ('regime','score_min','status','is_template')
+              AND column_name IN ('regime','score_min','status','is_template', 'breakout_require_trend_confirmation')
         """).fetchone()[0]
         assets = conn.execute("""
             SELECT symbol, COUNT(*)
