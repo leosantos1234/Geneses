@@ -3637,8 +3637,28 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
                 logging.info(
                     "[SWING][HISTORY] carregamento ignorado: estrategia fixa BREAKOUT"
                 )
+            # BREAKOUT opera no timeframe do perfil (5m). O histórico geral
+            # carregado acima é de 1m e não pode ser usado para confirmar o
+            # setup que depois será revalidado pelo executor em 5m: isso
+            # permitia que o probe aprovasse um candle/direção e o executor
+            # encontrasse outro volume/candle, gerando divergência.
+            backtest_input_df = df_real
+            if configured_strategy_for_history == "BREAKOUT":
+                backtest_input_df = attach_strategy_profile(
+                    df_5m_regime_raw.copy(deep=True),
+                    strategy_profile,
+                )
+                logging.info(
+                    "[BREAKOUT][DATA_CONTEXT] probe/backtest/executor alinhados | "
+                    "timeframe=5m | rows=%s | candle_final=%s",
+                    len(backtest_input_df),
+                    backtest_input_df["time"].iloc[-1]
+                    if "time" in backtest_input_df.columns and not backtest_input_df.empty
+                    else "N/A",
+                )
+
             melhor, relatorio, relatorios_por_estrategia = executar_backtest_completo(
-                df_real,
+                backtest_input_df,
                 sentimento_global,
                 regime_override=regime_override,
                 approved_side=(
