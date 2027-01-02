@@ -2604,6 +2604,9 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
         df_15m = attach_strategy_profile(calculate_indicators(df_15m, profile=strategy_profile), strategy_profile)
         df_5m_regime = attach_strategy_profile(calculate_indicators(df_5m_regime_raw, profile=strategy_profile), strategy_profile)
         df_5m_regime = df_5m_regime.bfill().ffill().dropna()
+        # Operações pandas como bfill/ffill/dropna podem não preservar attrs
+        # em todas as versões. O regime precisa carregar o mesmo snapshot.
+        df_5m_regime = attach_strategy_profile(df_5m_regime, strategy_profile)
 
         # Loga a presenÃ§a de NaN apÃ³s calcular os indicadores
         logging.info(f"[PRODUÃ‡ÃƒO] Indicadores df_1m: {list(df_1m.columns)} | NaN: {df_1m.isnull().sum().sum()}")
@@ -2827,7 +2830,13 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
 
             # Executa a estratÃ©gia LSTM
             # ðŸ“Š Calcula os indicadores tÃ©cnicos a partir do DataFrame de candles
-            df = calculate_indicators(df)
+            # Este é o DataFrame efetivamente enviado ao should_enter_market().
+            # Reanexar o perfil aqui evita cair no REGIME_ENV_FALLBACK quando o
+            # DataFrame veio da leitura principal de 1h.
+            df = attach_strategy_profile(
+                calculate_indicators(df, profile=strategy_profile),
+                strategy_profile,
+            )
             if not validar_indicadores_com_reset(df):
                 continue
          
@@ -3550,7 +3559,12 @@ def iniciar_robo(session, symbol, max_trades_per_day, loss_limit_percent, interv
 
 
             # âœ… CALCULA INDICADORES AQUI
-            df_real = calculate_indicators(df_real)
+            # O backtest e o funil de execução precisam usar o mesmo snapshot
+            # de configuração do ativo, sem depender de attrs herdados da carga.
+            df_real = attach_strategy_profile(
+                calculate_indicators(df_real, profile=strategy_profile),
+                strategy_profile,
+            )
 
             # ======================================================
             # ðŸš€ BACKTEST COMPLETO (3 retornos)
