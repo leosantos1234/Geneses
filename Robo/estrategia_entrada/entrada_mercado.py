@@ -98,6 +98,62 @@ def _obter_estrategia_ativa():
     ).strip().lower()
 
 
+def _perfil_estrategia_no_df(df):
+    """Retorna o snapshot do perfil anexado ao DataFrame, se existir."""
+    attrs = getattr(df, "attrs", {}) or {}
+    profile = attrs.get("strategy_profile") or {}
+    return profile if isinstance(profile, dict) else {}
+
+
+def _regras_entrada_por_estrategia(df, strategy=None, mode=None):
+    """Resolve os gates comuns sem misturar regime global e BREAKOUT.
+
+    BREAKOUT usa o perfil ativo do ativo como fonte de score e ATR. As demais
+    estratégias preservam o regime/ENV legado até terem seus próprios perfis.
+    Um ATR máximo igual a zero no perfil significa sem teto, como no filtro
+    canônico de BREAKOUT; isso evita voltar silenciosamente ao ENV.
+    """
+    required_score, resolved_mode = _obter_regras_validacao(mode)
+    effective_strategy = str(strategy or _obter_estrategia_ativa()).strip().upper().replace(" ", "_")
+    profile = _perfil_estrategia_no_df(df)
+    if effective_strategy != "BREAKOUT":
+        return float(required_score), resolved_mode, None, None, "REGIME_ENV"
+
+    profile_source = bool(profile)
+    profile_score = profile.get("score_min")
+    try:
+        if profile_score is not None:
+            required_score = float(profile_score)
+    except (TypeError, ValueError):
+        logging.warning("[BREAKOUT_PROFILE_GATE] score_min inválido; mantendo regime/ENV")
+
+    atr_min = profile.get("atr_min_pct")
+    atr_max = profile.get("atr_max_pct")
+    try:
+        atr_min = float(atr_min) if atr_min is not None else float(os.getenv("ATR_PCT_MIN", 0.0008))
+    except (TypeError, ValueError):
+        atr_min = float(os.getenv("ATR_PCT_MIN", 0.0008))
+    try:
+        atr_max = float(atr_max) if atr_max is not None else float(os.getenv("ATR_PCT_MAX", 0.0040))
+    except (TypeError, ValueError):
+        atr_max = float(os.getenv("ATR_PCT_MAX", 0.0040))
+    if atr_max <= 0:
+        atr_max = None
+    if not profile:
+        profile_source = False
+    logging.info(
+        "[BREAKOUT_PROFILE_GATE] asset=%s timeframe=%s version=%s "
+        "score_min=%.2f atr_min=%s atr_max=%s source=%s",
+        profile.get("asset", "unknown"), profile.get("timeframe", "unknown"),
+        profile.get("profile_version", profile.get("version", "unknown")),
+        float(required_score), atr_min, atr_max,
+        "DATABASE_PROFILE" if profile_source else "REGIME_ENV_FALLBACK",
+    )
+    return float(required_score), resolved_mode, atr_min, atr_max, (
+        "DATABASE_PROFILE" if profile_source else "REGIME_ENV_FALLBACK"
+    )
+
+
 def _breakout_atr_exception_candidate(df, side):
     """Identifica o setup que pode atravessar o teto genérico de ATR.
 
@@ -421,8 +477,11 @@ def should_enter_market(
 
 
     # === FILTROS DE CONTEXTO ===
-    ATR_PCT_MIN = float(os.getenv("ATR_PCT_MIN", 0.0008))
-    ATR_PCT_MAX = float(os.getenv("ATR_PCT_MAX", 0.0040))
+    required_score, mode, profile_atr_min, profile_atr_max, gate_source = _regras_entrada_por_estrategia(
+        df, effective_strategy, mode
+    )
+    ATR_PCT_MIN = profile_atr_min if profile_atr_min is not None else float(os.getenv("ATR_PCT_MIN", 0.0008))
+    ATR_PCT_MAX = profile_atr_max
     VOLUME_MINIMO = float(os.getenv("VOLUME_MINIMO", 0))
     RSI_MINIMO = float(os.getenv("RSI_MINIMO", 10))
     RSI_MAXIMO = float(os.getenv("RSI_MAXIMO", 90))
@@ -438,21 +497,22 @@ def should_enter_market(
     if ultimo_atr is not None and close:
         atr_pct = ultimo_atr / close
         timeframe_text = str(timeframe_label or "desconhecido")
+        atr_max_label = "disabled" if ATR_PCT_MAX is None else f"{float(ATR_PCT_MAX) * 100.0:.2f}%"
         logging.info(
-            "[ATR][ENTRY] timeframe=%s atr=%.8f close=%.8f percentual=%.2f%% limite_min=%.2f%% limite_max=%.2f%%",
+            "[ATR][ENTRY] timeframe=%s atr=%.8f close=%.8f percentual=%.2f%% limite_min=%.2f%% limite_max=%s",
             timeframe_text,
             float(ultimo_atr),
             float(close),
             float(atr_pct * 100.0),
             float(ATR_PCT_MIN * 100.0),
-            float(ATR_PCT_MAX * 100.0),
+            atr_max_label,
         )
         if strict_pullback_parity:
             logging.info(
                 "[PULLBACK][PARIDADE] Filtro genérico ATR ignorado; "
                 "ATR será usado somente no stop/alvo/trailing do setup canônico."
             )
-        elif atr_pct < ATR_PCT_MIN:
+        elif ATR_PCT_MIN is not None and atr_pct < ATR_PCT_MIN:
             logging.info(
                 "[ATR][ENTRY][BLOCK] timeframe=%s motivo=abaixo_minimo valor=%.2f%% limite=%.2f%%",
                 timeframe_text,
@@ -460,7 +520,7 @@ def should_enter_market(
                 float(ATR_PCT_MIN * 100.0),
             )
             return _retornar(False, 0, None, "atr_pct_baixo")
-        if not strict_pullback_parity and atr_pct > ATR_PCT_MAX and not atr_exception_candidate:
+        if not strict_pullback_parity and ATR_PCT_MAX is not None and atr_pct > ATR_PCT_MAX and not atr_exception_candidate:
             logging.info(
                 "[ATR][ENTRY][BLOCK] timeframe=%s motivo=acima_maximo valor=%.2f%% limite=%.2f%%",
                 timeframe_text,
@@ -468,7 +528,7 @@ def should_enter_market(
                 float(ATR_PCT_MAX * 100.0),
             )
             return _retornar(False, 0, None, "atr_pct_alto")
-        if not strict_pullback_parity and atr_pct > ATR_PCT_MAX and atr_exception_candidate:
+        if not strict_pullback_parity and ATR_PCT_MAX is not None and atr_pct > ATR_PCT_MAX and atr_exception_candidate:
             logging.info(
                 "[BREAKOUT_ATR_EXCEPTION] filtro ATR máximo atravessado com segurança | "
                 "side=%s | ATR=%.2f%% | limite=%.2f%% | volume=%.2fx | motivo=%s",
@@ -488,7 +548,6 @@ def should_enter_market(
             logging.info(f"ðŸš« RSI ({ultimo_rsi:.2f}) fora do range ({RSI_MINIMO}-{RSI_MAXIMO}).")
             return _retornar(False, 0, None, "rsi_fora_range")
 
-    required_score, mode = _obter_regras_validacao(mode)
     aumento_score = int(os.getenv("AUMENTO_SCORE_VOLATILIDADE", 1))
     atr_pct = ultimo_atr / close if ultimo_atr is not None and close else None
     required_score_dinamico = ajustar_score_dinamico(required_score, atr_pct, aumento_score=aumento_score)
@@ -989,7 +1048,9 @@ def validar_entrada_com_score_duplo(df, mode=None, timeframe_label=None, strateg
         strategy=strategy,
     )
 
-    required_score, mode = _obter_regras_validacao(mode)
+    required_score, mode, _profile_atr_min, _profile_atr_max, _gate_source = _regras_entrada_por_estrategia(
+        df, strategy, mode
+    )
 
     # === Logs de comparaÃ§Ã£o ===
     logging.info("ðŸ“Š ===== RESULTADOS DETALHADOS =====")
